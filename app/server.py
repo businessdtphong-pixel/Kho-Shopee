@@ -1,4 +1,4 @@
-"""Kho Shopee: quét pick, quét ship, hàng hoàn, phiếu kiểm kho, đối soát."""
+"""Kho Shopee: quét đóng gói, quét ship, phiếu kiểm kho, kho phụ, hàng hoàn, đối soát."""
 import csv
 import datetime as dt
 import hashlib
@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS orders(
   status TEXT NOT NULL DEFAULT 'cho_pick' CHECK(status IN('cho_pick','da_pick','da_ship','huy')),
   shopee_status TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
   picked_at TEXT, picked_by TEXT, shipped_at TEXT, shipped_by TEXT,
-  return_state TEXT CHECK(return_state IN('cho_ve','den_bu')), return_at TEXT);
+  return_state TEXT CHECK(return_state IN('cho_ve','den_bu')), return_at TEXT,
+  done_at TEXT, return_scan INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS orders_tracking ON orders(tracking);
 CREATE INDEX IF NOT EXISTS orders_status ON orders(status);
 CREATE TABLE IF NOT EXISTS slips(
@@ -131,6 +132,10 @@ def init():
     con = connect()
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    have = {r["name"] for r in con.execute("PRAGMA table_info(orders)")}
+    for col, typ in (("done_at", "TEXT"), ("return_scan", "INTEGER NOT NULL DEFAULT 0")):
+        if col not in have:
+            con.execute(f"ALTER TABLE orders ADD COLUMN {col} {typ}")
     count = con.execute("SELECT (SELECT COUNT(*) FROM orders), (SELECT COUNT(*) FROM users)").fetchone()
     print(f"Mở dữ liệu có sẵn: {count[0]} đơn, {count[1]} tài khoản." if existed else "Tạo dữ liệu mới.", flush=True)
     con.execute("INSERT OR IGNORE INTO settings VALUES('overdue_days','10')")
@@ -395,14 +400,11 @@ def need_order(oid):
     return o
 
 
-def unknown(code):
-    hint = " Mã có dấu tiếng Việt: hãy tắt Unikey rồi quét lại." if not code.isascii() else ""
-    return Err(f"Không có đơn nào mang mã {code}.{hint}", 404)
-
-
 ITEMS = """SELECT i.*, COALESCE(p.barcode,'') barcode,
   COALESCE((SELECT SUM(qty) FROM returns r WHERE r.item_id=i.id),0) returned,
-  COALESCE((SELECT SUM(qty) FROM returns r WHERE r.item_id=i.id AND r.condition='hong'),0) damaged
+  COALESCE((SELECT SUM(qty) FROM returns r WHERE r.item_id=i.id AND r.condition='hong'),0) damaged,
+  COALESCE((SELECT SUM(qty) FROM returns r WHERE r.item_id=i.id AND r.slip_id IS NOT NULL),0) locked,
+  COALESCE((SELECT SUM(qty) FROM returns r WHERE r.item_id=i.id AND r.slip_id IS NULL AND r.condition='hong'),0) damaged_open
   FROM items i LEFT JOIN products p ON p.sku=i.sku"""
 
 
@@ -414,62 +416,130 @@ def full(oid, events=False):
     return o
 
 
-def match_item(oid, code):
-    p = one("SELECT sku FROM products WHERE barcode=?", code)
-    return one("SELECT * FROM items WHERE order_id=? AND sku=?", oid, p["sku"] if p else code)
+# ---------- Đóng gói (pick và pack) ----------
+SHOPEE_ID = re.compile(r"\d{6}(?=[A-Z0-9]*[A-Z])[A-Z0-9]{8}")
+ORDER_CODE = re.compile(r"[A-Z0-9][A-Z0-9_-]{7,39}")
 
 
-# ---------- Pick ----------
-def pickable(o):
+def like_order(code):
+    return bool(SHOPEE_ID.fullmatch(code)) or code.startswith("SPX")
+
+
+def known_product(code):
+    return one("SELECT sku,name FROM products WHERE barcode=?", code) or one("SELECT sku,name FROM products WHERE sku=?", code)
+
+
+def order_code(v):
+    """Mã đơn không cần có sẵn: đơn được tạo ngay từ tờ in, không cần file Shopee."""
+    c = norm(v)
+    if not c:
+        raise Err("Chưa có mã.")
+    if not c.isascii():
+        raise Err("Mã có dấu tiếng Việt: hãy tắt Unikey rồi quét lại.")
+    if not find_order(c):
+        p = known_product(c)
+        if p:
+            raise Err(f"ĐÂY LÀ MÃ HÀNG {p['sku']}. Hãy quét mã đơn trước.", 409)
+        if not ORDER_CODE.fullmatch(c):
+            raise Err(f"Mã {c} không giống mã đơn. Hãy quét mã vạch của mã vận đơn hoặc mã đơn hàng.", 409)
+    return c
+
+
+def packable(o):
     if o["status"] == "huy":
-        raise Err(f"Đơn {o['code']} đã hủy. Không lấy hàng.", 409)
+        raise Err(f"Đơn {o['code']} đã hủy. Không đóng gói.", 409)
     if o["status"] == "da_ship":
         raise Err(f"Đơn {o['code']} đã ship lúc {vn(o['shipped_at'])}.", 409)
 
 
-@api("/pick/open", "POST")
-def pick_open():
-    code = scan_code()
-    o = find_order(code)
-    if not o:
-        raise unknown(code)
-    pickable(o)
+def packing(oid):
+    o = need_order(oid)
+    packable(o)
+    if o["status"] == "da_pick":
+        raise Err(f"Đơn {o['code']} đã đóng xong. Bấm Mở lại để sửa.", 409)
+    return o
+
+
+@api("/pack/open", "POST")
+def pack_open():
+    c = order_code(body().get("code"))
+    o = find_order(c)
+    if not o:  # chưa ghi gì, đợi món đầu tiên, để quét nhầm không tạo đơn rác
+        return {"id": None, "code": c, "tracking": "" if SHOPEE_ID.fullmatch(c) else c, "status": "cho_pick", "items": []}
+    packable(o)
     return full(o["id"])
 
 
-@api("/pick/scan", "POST")
-def pick_scan():
-    code, oid = scan_code(), body().get("order_id")
+@api("/pack/scan", "POST")
+def pack_scan():
+    code, d = scan_code(), body()
     with write() as con:
-        o = need_order(oid)
-        pickable(o)
-        it = match_item(oid, code)
+        oc = order_code(d.get("order"))
+        o = find_order(oc)
+        if o:
+            packing(o["id"])
+        p = known_product(code)
+        if not p:
+            if find_order(code) or like_order(code):
+                raise Err(f"ĐƠN {oc} CHƯA XONG. Quét lại mã đơn này để kết thúc, rồi mới quét đơn khác.", 409)
+            if not code.isascii():
+                raise Err("Mã có dấu tiếng Việt: hãy tắt Unikey rồi quét lại.", 409)
+            if d.get("force") is not True:
+                raise Err(f"MÃ LẠ: {code} chưa có trong Hàng hóa. Món này chưa được ghi.", 409, unknown=code)
+            con.execute("INSERT INTO products(sku) VALUES(?)", (code,))
+            log("Thêm mã lạ", o["id"] if o else None, code)
+            p = {"sku": code, "name": ""}
+        if o:
+            oid = o["id"]
+        else:
+            oid = con.execute("INSERT INTO orders(code,tracking,created_at) VALUES(?,?,?)",
+                              (oc, "" if SHOPEE_ID.fullmatch(oc) else oc, now())).lastrowid
+            log("Mở đơn", oid)
+        con.execute("""INSERT INTO items(order_id,sku,name,qty,picked) VALUES(?,?,?,1,1)
+          ON CONFLICT(order_id,sku) DO UPDATE SET picked=picked+1,qty=MAX(qty,picked+1)""", (oid, p["sku"], p["name"]))
+        log("Quét món", oid, p["sku"])
+    r = full(oid)
+    return {"order": r, "item": p["sku"], "count": next(i["picked"] for i in r["items"] if i["sku"] == p["sku"]),
+            "total": sum(i["picked"] for i in r["items"])}
+
+
+@api("/pack/minus", "POST")
+def pack_minus():
+    d = body()
+    with write() as con:
+        o = packing(d.get("order_id"))
+        it = one("SELECT * FROM items WHERE id=? AND order_id=?", d.get("item_id"), o["id"])
         if not it:
-            p = one("SELECT sku,name FROM products WHERE barcode=? OR sku=?", code, code)
-            if p:
-                raise Err(f"SAI HÀNG: {p['sku']} {p['name']} không có trong đơn này.", 409)
-            hint = " Mã có dấu tiếng Việt: hãy tắt Unikey." if not code.isascii() else ""
-            raise Err(f"SAI HÀNG: mã {code} không có trong đơn này.{hint}", 409)
-        if it["picked"] >= it["qty"]:
-            raise Err(f"DƯ HÀNG: {it['sku']} đã lấy đủ {it['qty']}.", 409)
-        con.execute("UPDATE items SET picked=picked+1 WHERE id=?", (it["id"],))
-        log("Pick", oid, it["sku"])
-        left = one("SELECT SUM(qty-picked) n FROM items WHERE order_id=?", oid)["n"]
-        if left == 0:
-            con.execute("UPDATE orders SET status='da_pick',picked_at=?,picked_by=? WHERE id=?",
-                        (now(), g.user["username"], oid))
-            log("Pick đủ", oid)
-    return {"order": full(oid), "item": it["sku"], "left": left}
+            raise Err("Món này không còn trong đơn.", 409)
+        if it["picked"] <= 1:
+            con.execute("DELETE FROM items WHERE id=?", (it["id"],))
+        else:
+            con.execute("UPDATE items SET picked=picked-1,qty=picked-1 WHERE id=?", (it["id"],))
+        log("Bớt món", o["id"], it["sku"])
+    return full(o["id"])
 
 
-@api("/pick/reset", "POST")
-def pick_reset():
+@api("/pack/finish", "POST")
+def pack_finish():
     oid = body().get("order_id")
     with write() as con:
-        pickable(need_order(oid))
-        con.execute("UPDATE items SET picked=0 WHERE order_id=?", (oid,))
+        o = packing(oid) if oid else None
+        if not o or not one("SELECT 1 FROM items WHERE order_id=? AND picked>0", oid):
+            raise Err("Đơn chưa có món nào. Hãy quét từng món đóng vào hộp.", 409)
+        con.execute("DELETE FROM items WHERE order_id=? AND picked=0", (oid,))
+        con.execute("UPDATE items SET qty=picked WHERE order_id=?", (oid,))
+        con.execute("UPDATE orders SET status='da_pick',picked_at=?,picked_by=? WHERE id=?", (now(), g.user["username"], oid))
+        log("Đóng xong", oid)
+    return full(oid)
+
+
+@api("/pack/reopen", "POST")
+def pack_reopen():
+    oid = body().get("order_id")
+    with write() as con:
+        packable(need_order(oid))
         con.execute("UPDATE orders SET status='cho_pick',picked_at=NULL,picked_by=NULL WHERE id=?", (oid,))
-        log("Pick lại từ đầu", oid)
+        log("Mở lại đơn", oid)
     return full(oid)
 
 
@@ -480,14 +550,13 @@ def ship_scan():
     with write() as con:
         o = find_order(code)
         if not o:
-            raise unknown(code)
+            raise Err(f"CHƯA ĐÓNG GÓI: không có đơn nào mang mã {code}. Hãy quét đúng mã đã quét lúc đóng gói.", 404)
         if o["status"] == "huy":
             raise Err(f"ĐƠN ĐÃ HỦY: {o['code']}. Giữ hàng lại, không giao.", 409)
         if o["status"] == "da_ship":
             raise Err(f"QUÉT TRÙNG: {o['code']} đã ship lúc {vn(o['shipped_at'])}.", 409)
         if o["status"] != "da_pick":
-            left = one("SELECT SUM(qty-picked) n FROM items WHERE order_id=?", o["id"])["n"]
-            raise Err(f"CHƯA PICK ĐỦ: {o['code']} còn thiếu {left} món.", 409)
+            raise Err(f"CHƯA ĐÓNG XONG: {o['code']} còn đang đóng dở. Vào Pick & Pack quét lại mã đơn để kết thúc.", 409)
         con.execute("UPDATE orders SET status='da_ship',shipped_at=?,shipped_by=? WHERE id=?",
                     (now(), g.user["username"], o["id"]))
         log("Ship", o["id"])
@@ -506,7 +575,7 @@ def ship_undo():
         if one("SELECT 1 FROM returns r JOIN items i ON i.id=r.item_id WHERE i.order_id=?", oid):
             raise Err("Đơn đã có hàng hoàn, không gỡ ship được.", 409)
         con.execute("""UPDATE orders SET status='da_pick',shipped_at=NULL,shipped_by=NULL,
-          return_state=NULL,return_at=NULL WHERE id=?""", (oid,))
+          return_state=NULL,return_at=NULL,return_scan=0,done_at=NULL WHERE id=?""", (oid,))
         con.execute("UPDATE items SET return_qty=NULL WHERE order_id=?", (oid,))
         log("Gỡ ship", oid)
     return full(oid)
@@ -527,34 +596,55 @@ def shipped_order(o):
         raise Err(f"Đơn {o['code']} chưa ship nên không thể nhận hoàn.", 409)
 
 
-@api("/return/open", "POST")
-def return_open():
+@api("/return/receive", "POST")
+def return_receive():
+    """Quét mã đơn hoàn một lần là nhận đủ cả kiện, nguyên vẹn. Thiếu hoặc hư thì sửa số ngay sau đó."""
     code = scan_code()
-    o = find_order(code)
-    if not o:
-        raise unknown(code)
-    shipped_order(o)
-    return full(o["id"])
+    with write() as con:
+        o = find_order(code)
+        if not o:
+            raise Err(f"KHÔNG TÌM THẤY {code}. Thử gõ mã đơn hàng, hoặc nhập file Shopee đầu tuần rồi quét lại. "
+                      "Đơn giao trước khi dùng phần mềm thì không có ở đây.", 404)
+        shipped_order(o)
+        oid = o["id"]
+        again = bool(one("SELECT 1 FROM returns r JOIN items i ON i.id=r.item_id WHERE i.order_id=?", oid))
+        if not again:
+            for it in rows("SELECT id,COALESCE(return_qty,qty) n FROM items WHERE order_id=?", oid):
+                if it["n"]:
+                    con.execute("INSERT INTO returns(item_id,qty,condition,created_at,username) VALUES(?,?,'tot',?,?)",
+                                (it["id"], it["n"], now(), g.user["username"]))
+            if not o["return_state"]:
+                con.execute("UPDATE orders SET return_state='cho_ve',return_at=?,return_scan=1 WHERE id=?", (now(), oid))
+            elif o["return_state"] == "den_bu":
+                con.execute("UPDATE orders SET return_state='cho_ve' WHERE id=?", (oid,))
+            log("Nhận kiện hoàn", oid)
+    return {"order": full(oid), "again": again}
 
 
-@api("/return/add", "POST")
-def return_add():
-    d, code = body(), scan_code()
-    oid, cond = d.get("order_id"), d.get("condition")
-    if cond not in ("tot", "hong"):
-        raise Err("Hãy chọn tình trạng hàng.")
+@api("/return/set", "POST")
+def return_set():
+    """Sửa số món về. items: {item_id: {tot, hong}}, chỉ tính phần chưa lên phiếu."""
+    d = body()
+    oid, want = d.get("order_id"), d.get("items")
+    if not isinstance(want, dict):
+        raise Err("Yêu cầu không hợp lệ.")
     with write() as con:
         shipped_order(need_order(oid))
-        it = match_item(oid, code)
-        if not it:
-            raise Err(f"SAI HÀNG: {code} không thuộc đơn này.", 409)
-        got = one("SELECT COALESCE(SUM(qty),0) n FROM returns WHERE item_id=?", it["id"])["n"]
-        if got >= it["qty"]:
-            raise Err(f"NHẬN DƯ: đơn chỉ giao {it['qty']} món {it['sku']}.", 409)
-        con.execute("INSERT INTO returns(item_id,qty,condition,created_at,username) VALUES(?,1,?,?,?)",
-                    (it["id"], cond, now(), g.user["username"]))
-        con.execute("UPDATE orders SET return_state='cho_ve',return_at=COALESCE(return_at,?) WHERE id=?", (now(), oid))
-        log("Nhận hoàn", oid, f"{it['sku']} ({'nguyên vẹn' if cond == 'tot' else 'hư hỏng'})")
+        for it in rows(ITEMS + " WHERE i.order_id=?", oid):
+            w = want.get(str(it["id"]))
+            if not isinstance(w, dict):
+                continue
+            n = {c: whole(w.get(c, 0), "Số món") for c in ("tot", "hong")}
+            if min(n.values()) < 0:
+                raise Err("Số món không được âm.")
+            if sum(n.values()) + it["locked"] > it["qty"]:
+                raise Err(f"{it['sku']}: đơn chỉ giao {it['qty']} món" + (f", đã lên phiếu {it['locked']}." if it["locked"] else "."), 409)
+            con.execute("DELETE FROM returns WHERE item_id=? AND slip_id IS NULL", (it["id"],))
+            for c, q in n.items():
+                if q:
+                    con.execute("INSERT INTO returns(item_id,qty,condition,created_at,username) VALUES(?,?,?,?,?)",
+                                (it["id"], q, c, now(), g.user["username"]))
+        log("Sửa số món hoàn", oid)
     return full(oid)
 
 
@@ -562,14 +652,13 @@ def return_add():
 def return_undo():
     oid = body().get("order_id")
     with write() as con:
-        r = one("""SELECT r.id,i.sku,r.slip_id FROM returns r JOIN items i ON i.id=r.item_id
-          WHERE i.order_id=? ORDER BY r.id DESC LIMIT 1""", oid)
-        if not r:
-            raise Err("Đơn này chưa có lần nhận hoàn nào.")
-        if r["slip_id"]:
-            raise Err("Món vừa nhận đã nằm trong phiếu, không gỡ được.", 409)
-        con.execute("DELETE FROM returns WHERE id=?", (r["id"],))
-        log("Gỡ nhận hoàn", oid, r["sku"])
+        o = need_order(oid)
+        if one("SELECT 1 FROM returns r JOIN items i ON i.id=r.item_id WHERE i.order_id=? AND r.slip_id IS NOT NULL", oid):
+            raise Err("Đơn đã nằm trong phiếu cộng hàng hoàn, không gỡ được.", 409)
+        con.execute("DELETE FROM returns WHERE item_id IN(SELECT id FROM items WHERE order_id=?)", (oid,))
+        if o["return_scan"]:  # Shopee chưa báo hoàn, chỉ do quét: trả đơn về như trước khi quét
+            con.execute("UPDATE orders SET return_state=NULL,return_at=NULL,return_scan=0 WHERE id=?", (oid,))
+        log("Gỡ nhận hoàn", oid)
     return full(oid)
 
 
@@ -584,7 +673,7 @@ def return_mark():
         shipped_order(need_order(oid))
         if state is None and one("SELECT 1 FROM returns r JOIN items i ON i.id=r.item_id WHERE i.order_id=?", oid):
             raise Err("Đơn đã nhận hàng hoàn, không gỡ báo hoàn được.", 409)
-        con.execute("UPDATE orders SET return_state=?, return_at=CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(return_at,?) END WHERE id=?",
+        con.execute("UPDATE orders SET return_state=?, return_scan=0, return_at=CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(return_at,?) END WHERE id=?",
                     (state, state, now(), oid))
         for it in rows("SELECT id,qty FROM items WHERE order_id=?", oid):
             if state is None:
@@ -599,6 +688,52 @@ def return_mark():
                 con.execute("UPDATE items SET return_qty=? WHERE id=?", (n, it["id"]))
         log({"cho_ve": "Báo hoàn", "den_bu": "Đã đền bù"}.get(state, "Gỡ báo hoàn"), oid)
     return full(oid)
+
+
+# ---------- Kho phụ ----------
+# Vào kho phụ: khi chốt phiếu giảm kho. Ra kho phụ: Shopee báo hoàn thành, hàng hoàn đã quét về, hoặc đã đền bù.
+SUB = """SELECT * FROM (SELECT o.id order_id,o.code,o.tracking,o.shipped_at,o.return_state,o.shopee_status,i.sku,
+    COALESCE(NULLIF(p.name,''),i.name) name,
+    MAX(0,CASE WHEN o.return_state='cho_ve' THEN COALESCE(i.return_qty,i.qty) ELSE i.qty END
+      - COALESCE((SELECT SUM(qty) FROM returns r WHERE r.item_id=i.id),0)) remain
+  FROM items i JOIN orders o ON o.id=i.order_id LEFT JOIN products p ON p.sku=i.sku
+  WHERE o.status='da_ship' AND i.slip_id IS NOT NULL
+    AND (o.return_state='cho_ve' OR (o.return_state IS NULL AND o.done_at IS NULL))) WHERE remain>0"""
+
+
+def sub_rows():
+    base = dt.date.fromisoformat(today())
+    out = rows(SUB + " ORDER BY shipped_at,order_id")
+    for r in out:
+        r["days"] = (base - dt.date.fromisoformat(r["shipped_at"][:10])).days
+    return out
+
+
+def sub_lines(data):
+    by = {}
+    for r in data:
+        x = by.setdefault(r["sku"], {"sku": r["sku"], "name": r["name"], "going": 0, "back": 0, "orders": 0})
+        x["back" if r["return_state"] else "going"] += r["remain"]
+        x["orders"] += 1
+    return sorted(by.values(), key=lambda x: x["sku"])
+
+
+@api("/sub")
+def sub():
+    data = sub_rows()
+    return {"lines": sub_lines(data), "rows": data}
+
+
+@api("/sub/xlsx")
+def sub_xlsx():
+    data = sub_rows()
+    return xlsx([
+        ("Kho phụ", ["Mã hàng", "Tên hàng", "Tổng", "Đang giao", "Chờ hàng hoàn về", "Số đơn"],
+         [[l["sku"], l["name"], l["going"] + l["back"], l["going"], l["back"], l["orders"]] for l in sub_lines(data)]),
+        ("Theo đơn", ["Mã đơn hàng", "Mã vận đơn", "Mã hàng", "Số lượng", "Ngày ship", "Số ngày", "Tình trạng", "Trạng thái Shopee"],
+         [[r["code"], r["tracking"], r["sku"], r["remain"], r["shipped_at"], r["days"],
+           "Chờ hàng hoàn về" if r["return_state"] else "Đang giao", r["shopee_status"]] for r in data]),
+    ], f"kho-phu-{today()}.xlsx")
 
 
 # ---------- Đối soát ----------
@@ -651,6 +786,7 @@ def summary():
     return {
         "cho_pick": c.get("cho_pick", 0), "da_pick": c.get("da_pick", 0),
         "ship_today": one("SELECT COUNT(*) n FROM orders WHERE status='da_ship' AND shipped_at>=?", today())["n"],
+        "sub": sum(r["remain"] for r in sub_rows()),
         "missing": sum(r["missing"] for r in rec),
         "overdue": sum(r["missing"] for r in rec if r["result"] == "Quá hạn"),
         "ship_no_slip": one("""SELECT COUNT(DISTINCT o.id) n FROM orders o JOIN items i ON i.order_id=o.id
@@ -700,15 +836,14 @@ def cancel(oid):
 # ---------- Phiếu kiểm kho ----------
 def draft(kind):
     if kind == "giao":
-        return rows("""SELECT i.sku,COALESCE(NULLIF(MAX(p.name),''),MAX(i.name)) name,SUM(i.qty) qty,0 damaged,
-          COALESCE(MAX(p.stock),0) before,COALESCE(MAX(p.stock),0)-SUM(i.qty) after,COUNT(DISTINCT o.id) orders
+        return rows("""SELECT i.sku,COALESCE(NULLIF(MAX(p.name),''),MAX(i.name)) name,SUM(i.qty) qty,0 damaged,COUNT(DISTINCT o.id) orders
           FROM items i JOIN orders o ON o.id=i.order_id LEFT JOIN products p ON p.sku=i.sku
           WHERE o.status='da_ship' AND i.slip_id IS NULL GROUP BY i.sku ORDER BY i.sku""")
     if kind == "hoan":
         good = "SUM(CASE WHEN r.condition='tot' THEN r.qty ELSE 0 END)"
         return rows(f"""SELECT i.sku,COALESCE(NULLIF(MAX(p.name),''),MAX(i.name)) name,{good} qty,
           SUM(CASE WHEN r.condition='hong' THEN r.qty ELSE 0 END) damaged,
-          COALESCE(MAX(p.stock),0) before,COALESCE(MAX(p.stock),0)+{good} after,COUNT(DISTINCT i.order_id) orders
+          COUNT(DISTINCT i.order_id) orders
           FROM returns r JOIN items i ON i.id=r.item_id LEFT JOIN products p ON p.sku=i.sku
           WHERE r.slip_id IS NULL GROUP BY i.sku ORDER BY i.sku""")
     raise Err("Loại phiếu không hợp lệ.", 404)
@@ -730,7 +865,11 @@ def links(kind, sid):
 
 @api("/slips/draft/<kind>")
 def slip_draft(kind):
-    return {"lines": draft(kind), "links": links(kind, None)}
+    return slip_draft_data(kind)
+
+
+def slip_draft_data(kind):
+    return {"lines": draft(kind), "links": links(kind, None), "today": today()}
 
 
 @api("/slips")
@@ -756,10 +895,8 @@ def slip_close(kind):
         sid = con.execute("INSERT INTO slips(code,kind,created_at,username) VALUES(?,?,?,?)",
                           (code, kind, now(), g.user["username"])).lastrowid
         for l in lines:
-            con.execute("INSERT INTO slip_lines VALUES(?,?,?,?,?,?,?)",
-                        (sid, l["sku"], l["name"], l["qty"], l["damaged"], l["before"], l["after"]))
-            con.execute("INSERT OR IGNORE INTO products(sku,name) VALUES(?,?)", (l["sku"], l["name"]))
-            con.execute("UPDATE products SET stock=? WHERE sku=?", (l["after"], l["sku"]))
+            # Tồn thật nằm trên KiotViet, phiếu chỉ ghi số cần trừ hoặc cộng.
+            con.execute("INSERT INTO slip_lines VALUES(?,?,?,?,?,0,0)", (sid, l["sku"], l["name"], l["qty"], l["damaged"]))
         if kind == "giao":
             con.execute("""UPDATE items SET slip_id=? WHERE slip_id IS NULL
               AND order_id IN(SELECT id FROM orders WHERE status='da_ship')""", (sid,))
@@ -811,15 +948,24 @@ def xlsx(sheets, filename):
 COND = {"tot": "Nguyên vẹn", "hong": "Hư hỏng", "": ""}
 
 
+def slip_book(s, name):
+    return xlsx([
+        ("Phiếu", ["Mã hàng", "Tên hàng", "Số lượng", "Hư hỏng"],
+         [[l["sku"], l["name"], l["qty"], l["damaged"]] for l in s["lines"]]),
+        ("Đơn liên kết", ["Mã đơn hàng", "Mã vận đơn", "Mã hàng", "Số lượng", "Tình trạng", "Thời gian"],
+         [[l["code"], l["tracking"], l["sku"], l["qty"], COND[l["condition"]], l["at"]] for l in s["links"]]),
+    ], f"{name}.xlsx")
+
+
 @api("/slips/<int:sid>/xlsx")
 def slip_xlsx(sid):
     s = need_slip(sid)
-    return xlsx([
-        ("Phiếu", ["Mã hàng", "Tên hàng", "Số lượng", "Hư hỏng", "Tồn trước", "Tồn sau"],
-         [[l["sku"], l["name"], l["qty"], l["damaged"], l["before"], l["after"]] for l in s["lines"]]),
-        ("Đơn liên kết", ["Mã đơn hàng", "Mã vận đơn", "Mã hàng", "Số lượng", "Tình trạng", "Thời gian"],
-         [[l["code"], l["tracking"], l["sku"], l["qty"], COND[l["condition"]], l["at"]] for l in s["links"]]),
-    ], f"{s['code']}.xlsx")
+    return slip_book(s, s["code"])
+
+
+@api("/slips/draft/<kind>/xlsx")
+def slip_draft_xlsx(kind):
+    return slip_book(slip_draft_data(kind), f"xem-truoc-{'xuat' if kind == 'giao' else 'hoan'}-{today()}")
 
 
 @api("/reconcile/xlsx")
@@ -847,18 +993,14 @@ def save_product():
     sku, bc = norm(d.get("sku")), norm(d.get("barcode")) or None
     if not sku:
         raise Err("Hãy nhập mã hàng.")
-    try:
-        stock = int(d.get("stock") or 0)
-    except (TypeError, ValueError):
-        raise Err("Tồn phải là số nguyên.")
     with write() as con:
         clash = one("SELECT sku FROM products WHERE barcode=? AND sku<>?", bc, sku)
         if clash:
             raise Err(f"Mã vạch này đang dùng cho {clash['sku']}.", 409)
-        con.execute("""INSERT INTO products(sku,name,barcode,stock) VALUES(?,?,?,?)
-          ON CONFLICT(sku) DO UPDATE SET name=excluded.name,barcode=excluded.barcode,stock=excluded.stock""",
-                    (sku, str(d.get("name", "")).strip(), bc, stock))
-        log("Sửa hàng hóa", detail=f"{sku}, tồn {stock}")
+        con.execute("""INSERT INTO products(sku,name,barcode) VALUES(?,?,?)
+          ON CONFLICT(sku) DO UPDATE SET name=excluded.name,barcode=excluded.barcode""",
+                    (sku, str(d.get("name", "")).strip(), bc))
+        log("Sửa hàng hóa", detail=sku)
     return {"ok": True}
 
 
@@ -884,19 +1026,18 @@ def key(s):
 FIELDS = {
     "orders": [
         ("code", "Mã đơn hàng", True, ["Mã đơn hàng", "Order ID", "Mã đơn"]),
+        ("status", "Trạng thái đơn", True, ["Trạng Thái Đơn Hàng", "Order Status"]),
         ("tracking", "Mã vận đơn", True, ["Mã vận đơn", "Tracking Number", "Tracking Number*"]),
-        ("sku", "Mã hàng (SKU phân loại)", True, ["SKU phân loại hàng", "Variation SKU", "SKU phân loại", "Mã hàng", "SKU"]),
+        ("ret", "Trạng thái trả hàng, hoàn tiền", False, ["Trạng thái Trả hàng/Hoàn tiền", "Return / Refund Status"]),
+        ("qty", "Số lượng", False, ["Số lượng", "Quantity"]),
+        ("ret_qty", "Số lượng khách trả", False, ["Số lượng sản phẩm được hoàn trả", "Returned quantity"]),
+        ("sku", "Mã hàng (SKU phân loại)", False, ["SKU phân loại hàng", "Variation SKU", "SKU phân loại", "SKU Reference No."]),
         ("sku2", "SKU sản phẩm (dùng khi SKU phân loại trống)", False, ["SKU sản phẩm", "Parent SKU"]),
-        ("qty", "Số lượng", True, ["Số lượng", "Quantity", "SL"]),
-        ("name", "Tên sản phẩm", False, ["Tên sản phẩm", "Product Name", "Tên hàng"]),
-        ("variant", "Phân loại (màu, size)", False, ["Tên phân loại hàng", "Variation Name", "Phân loại hàng"]),
-        ("status", "Trạng thái đơn", False, ["Trạng Thái Đơn Hàng", "Order Status"]),
     ],
     "products": [
         ("sku", "Mã hàng", True, ["Mã hàng", "SKU", "Mã sản phẩm"]),
         ("name", "Tên hàng", False, ["Tên hàng", "Tên sản phẩm", "Tên"]),
         ("barcode", "Mã vạch", False, ["Mã vạch", "Barcode"]),
-        ("stock", "Tồn kho", False, ["Tồn kho", "Tồn", "Stock", "Số lượng tồn"]),
     ],
 }
 
@@ -909,15 +1050,19 @@ def cell(v):
     return str(v).strip()
 
 
-def read_table(f):
+PREVIEW = 300
+
+
+def read_table(f, limit=None):
     data, name = f.read(), (f.filename or "").lower()
     try:
         if name.endswith(".csv"):
             text = data.decode("utf-8-sig")
             table = list(csv.reader(io.StringIO(text), csv.Sniffer().sniff(text[:4000], ",;\t")))
         elif name.endswith(".xlsx"):
-            ws = load_workbook(io.BytesIO(data), data_only=True).worksheets[0]
-            table = list(ws.iter_rows(values_only=True))
+            ws = load_workbook(io.BytesIO(data), data_only=True, read_only=True).worksheets[0]
+            ws.reset_dimensions()  # có file ghi sai kích thước bảng
+            table = list(ws.iter_rows(values_only=True, max_row=limit))
         else:
             raise Err("Chỉ nhận file .xlsx hoặc .csv.")
     except Err:
@@ -950,7 +1095,7 @@ def whole(v, label):
 def import_preview(kind):
     if kind not in FIELDS or "file" not in request.files:
         raise Err("Hãy chọn file.")
-    head, data = read_table(request.files["file"])
+    head, data = read_table(request.files["file"], PREVIEW)  # xem trước chỉ cần vài trăm dòng đầu
     keys = [key(h) for h in head]
     fields = []
     for fid, label, req, aliases in FIELDS[kind]:
@@ -958,7 +1103,7 @@ def import_preview(kind):
         fields.append({"id": fid, "label": label, "required": req, "col": col,
                        "sample": next((r[col] for r in data if col < len(r) and r[col]), "") if col is not None else ""})
     # Chỉ trả tên cột, không trả tên, số điện thoại hay địa chỉ khách.
-    return {"head": head, "count": len(data), "fields": fields}
+    return {"head": head, "count": len(data), "more": len(data) >= PREVIEW - 10, "fields": fields}
 
 
 @api("/import/<kind>", "POST", admin=True)
@@ -977,82 +1122,101 @@ def import_run(kind):
         c = cols[fid]
         return r[c] if c is not None and c < len(r) else ""
 
-    return import_orders(data, get) if kind == "orders" else import_products(data, get, cols)
+    return import_orders(data, get) if kind == "orders" else import_products(data, get)
+
+
+def kind_of(status, ret):
+    """Xếp trạng thái Shopee vào: huy, hoan, xong, dang (đang giao, đã giao nhưng khách còn trả được), cho (chưa giao)."""
+    k, r = key(status), key(ret)
+    if k.startswith("dahuy") or k in ("cancelled", "canceled", "huy"):
+        return "huy"
+    refused = any(x in r for x in ("tuchoi", "huy", "khong", "reject", "cancel"))
+    if (r and not refused) or any(k.startswith(x) for x in ("giaokhongthanhcong", "giaohangkhongthanhcong", "giaothatbai", "trahang", "dangtra", "datra", "danghoan", "dahoan")):
+        return "hoan"
+    if k.startswith("hoanthanh") or k == "completed":
+        return "xong"
+    if any(k.startswith(x) for x in ("danggiao", "dagiao", "danhanduoc", "nguoimuaxacnhan", "shipped", "shipping", "delivered", "toreceive")):
+        return "dang"
+    return "cho"
 
 
 def import_orders(data, get):
-    grouped, skipped, no_sku = {}, 0, set()
+    """File đầu tuần: chỉ đối chiếu với đơn đã quét, không tạo đơn mới."""
+    grouped, skipped = {}, 0
     for r in data:
         code = norm(get(r, "code"))
         if not code:
             skipped += 1
             continue
-        name = " - ".join(x for x in (get(r, "name"), get(r, "variant")) if x)
-        sku = norm(get(r, "sku")) or norm(get(r, "sku2"))
-        if not sku:
-            sku = norm(name[:190])
-            no_sku.add(sku)
-        if not sku:
-            raise Err(f"Đơn {code} có dòng không có SKU lẫn tên hàng.")
-        qty = whole(get(r, "qty"), f"Số lượng của đơn {code}")
-        if qty <= 0:
-            skipped += 1
-            continue
-        o = grouped.setdefault(code, {"tracking": "", "status": "", "items": {}})
-        o["tracking"] = o["tracking"] or norm(get(r, "tracking"))
+        o = grouped.setdefault(code, {"tracking": [], "status": "", "ret": "", "items": {}, "qty": 0})
+        t = norm(get(r, "tracking"))
+        if t and t not in o["tracking"]:
+            o["tracking"].append(t)
         o["status"] = o["status"] or get(r, "status")
-        it = o["items"].setdefault(sku, [name, 0])
-        it[1] += qty
-    res = {"new": 0, "updated": 0, "cancelled": 0, "to_return": 0, "kept": [], "skipped": skipped}
+        o["ret"] = o["ret"] or get(r, "ret")
+        q, back = whole(get(r, "qty"), f"Số lượng của đơn {code}"), whole(get(r, "ret_qty"), f"Số lượng hoàn của đơn {code}")
+        o["qty"] += q
+        it = o["items"].setdefault(norm(get(r, "sku")) or norm(get(r, "sku2")), [0, 0])
+        it[0] += q
+        it[1] += back
+    res = {"count": len(grouped), "matched": 0, "done": 0, "done_qty": 0, "going": 0, "to_return": 0, "cancelled": 0,
+           "not_shipped": [], "not_scanned": [], "twice": [], "qty_diff": [], "statuses": {}, "skipped": skipped}
     with write() as con:
         for code, n in grouped.items():
-            k = key(n["status"])
-            dead = k.startswith("dahuy") or k in ("cancelled", "canceled", "huy")
-            gone = dead or any(k.startswith(x) for x in ("hoanthanh", "dagiao", "danggiao", "completed", "shipped"))
-            old = one("SELECT * FROM orders WHERE code=?", code)
-            if not old:
-                if gone:  # đơn đã xong trước khi dùng app thì không cần pick
-                    res["skipped"] += 1
-                    continue
-                oid = con.execute("INSERT INTO orders(code,tracking,shopee_status,created_at) VALUES(?,?,?,?)",
-                                  (code, n["tracking"], n["status"], now())).lastrowid
-                res["new"] += 1
-                log("Nhập đơn", oid)
-            else:
+            kind = kind_of(n["status"], n["ret"])
+            label = n["status"][:80] or "(trống)"
+            res["statuses"][label] = res["statuses"].get(label, 0) + 1
+            marks = [code, *n["tracking"]]
+            q = ",".join("?" * len(marks))
+            found = rows(f"SELECT * FROM orders WHERE code IN({q}) OR tracking IN({q})", *marks, *marks)
+            if not found:
+                if kind in ("xong", "dang", "hoan"):
+                    res["not_scanned"].append(code)
+                continue
+            res["matched"] += 1
+            if len(found) == 1:  # quét bằng mã nào cũng được, file bù mã còn lại
+                con.execute("UPDATE orders SET code=?,tracking=COALESCE(NULLIF(?,''),NULLIF(tracking,code),'') WHERE id=?",
+                            (code, n["tracking"][0] if n["tracking"] else "", found[0]["id"]))
+            elif len(found) > max(1, len(n["tracking"])):
+                res["twice"].append(code)
+            got = sum(one("SELECT COALESCE(SUM(picked),0) n FROM items WHERE order_id=?", o["id"])["n"] for o in found)
+            if n["qty"] and got != n["qty"] and kind != "huy":
+                res["qty_diff"].append(f"{code} (quét {got}, Shopee {n['qty']})")
+            for old in found:
                 oid = old["id"]
-                con.execute("UPDATE orders SET tracking=COALESCE(NULLIF(?,''),tracking),shopee_status=? WHERE id=?",
-                            (n["tracking"], n["status"], oid))
-                res["updated"] += 1
-                if dead:
-                    if old["status"] == "da_ship":
+                con.execute("UPDATE orders SET shopee_status=? WHERE id=?", (n["status"], oid))
+                if old["status"] != "da_ship":
+                    if kind == "huy":
+                        if old["status"] != "huy":
+                            con.execute("UPDATE orders SET status='huy' WHERE id=?", (oid,))
+                            log("Hủy đơn", oid, "Theo file Shopee")
+                            res["cancelled"] += 1
+                    elif kind in ("xong", "dang", "hoan"):
+                        res["not_shipped"].append(code)
+                elif kind in ("huy", "hoan"):
+                    con.execute("UPDATE orders SET return_scan=0 WHERE id=?", (oid,))
+                    mine = rows("SELECT id,sku,qty FROM items WHERE order_id=?", oid)
+                    if len(found) == 1 and any(v[1] for v in n["items"].values()) and all(i["sku"] in n["items"] for i in mine):
+                        for i in mine:  # khách chỉ trả một phần
+                            con.execute("UPDATE items SET return_qty=? WHERE id=?", (min(i["qty"], n["items"][i["sku"]][1]), i["id"]))
+                    if not old["return_state"]:
+                        con.execute("UPDATE orders SET return_state='cho_ve',return_at=? WHERE id=?", (now(), oid))
+                        log("Báo hoàn", oid, "Theo file Shopee")
+                        res["to_return"] += 1
+                elif kind == "xong":
+                    if not old["done_at"]:
+                        con.execute("UPDATE orders SET done_at=? WHERE id=?", (now(), oid))
                         if not old["return_state"]:
-                            con.execute("UPDATE orders SET return_state='cho_ve',return_at=? WHERE id=?", (now(), oid))
-                            log("Báo hoàn", oid, "Shopee báo hủy sau khi ship")
-                            res["to_return"] += 1
-                    elif old["status"] != "huy":
-                        con.execute("UPDATE orders SET status='huy' WHERE id=?", (oid,))
-                        log("Hủy đơn", oid, "Theo file Shopee")
-                        res["cancelled"] += 1
-                    continue
-                if old["status"] != "cho_pick":
-                    continue
-                cur = {i["sku"]: i["qty"] for i in rows("SELECT sku,qty FROM items WHERE order_id=?", oid)}
-                if cur == {s: v[1] for s, v in n["items"].items()}:
-                    continue
-                if one("SELECT 1 FROM items WHERE order_id=? AND picked>0", oid):
-                    res["kept"].append(code)
-                    continue
-                con.execute("DELETE FROM items WHERE order_id=?", (oid,))
-            for sku, (name, qty) in n["items"].items():
-                con.execute("INSERT INTO items(order_id,sku,name,qty) VALUES(?,?,?,?)", (oid, sku, name, qty))
-                con.execute("INSERT OR IGNORE INTO products(sku,name) VALUES(?,?)", (sku, name))
-        log("Nhập file đơn", detail=f"{res['new']} đơn mới")
-    res["no_sku"] = sorted(no_sku)
-    res["no_tracking"] = one("SELECT COUNT(*) n FROM orders WHERE tracking='' AND status IN('cho_pick','da_pick')")["n"]
+                            log("Giao thành công", oid, "Theo file Shopee")
+                            res["done"] += 1
+                            res["done_qty"] += one("SELECT COALESCE(SUM(qty),0) n FROM items WHERE order_id=? AND slip_id IS NOT NULL", oid)["n"]
+                elif not old["return_state"]:
+                    res["going"] += 1
+        log("Nhập file đầu tuần", detail=f"{res['matched']} đơn khớp, {res['done']} giao thành công, {res['to_return']} hoàn")
     return res
 
 
-def import_products(data, get, cols):
+def import_products(data, get):
     count, bars = 0, {}
     with write() as con:
         for r in data:
@@ -1070,8 +1234,6 @@ def import_products(data, get, cols):
                 con.execute("UPDATE products SET name=? WHERE sku=?", (get(r, "name"), sku))
             if bc:
                 con.execute("UPDATE products SET barcode=? WHERE sku=?", (bc, sku))
-            if cols["stock"] is not None and get(r, "stock") != "":
-                con.execute("UPDATE products SET stock=? WHERE sku=?", (whole(get(r, "stock"), f"Tồn của {sku}"), sku))
             count += 1
         log("Nhập file hàng hóa", detail=f"{count} dòng")
     return {"count": count}

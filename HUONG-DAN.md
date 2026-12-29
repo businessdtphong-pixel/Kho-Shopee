@@ -15,32 +15,45 @@
 ## 3. Thiết lập lần đầu
 
 1. **Tài khoản** (bấm tên ở góc phải): tạo cho mỗi nhân viên một tài khoản, để lịch sử ghi đúng người quét.
-2. **Nhập file > Hàng hóa và tồn kho**: nhập mã hàng, tên, mã vạch, tồn. Mã hàng phải trùng SKU phân loại trên Shopee, tách riêng từng màu và size.
+2. **Hàng hóa > Nhập từ file KiotViet**: nhập mã hàng, tên, mã vạch. Chỉ làm một lần, và làm lại khi có hàng mới.
 3. **Hàng hóa**: hàng chưa có mã vạch thì bấm **In tem** (tem 50 x 30 mm) rồi dán lên hộp giày.
 4. Tắt Unikey trên máy dùng để quét, vì bộ gõ tiếng Việt làm sai mã.
 
-## 4. Quy trình hằng ngày
+## 4. Quy trình hằng ngày (không cần file Shopee)
 
 | Bước | Ai làm | Thao tác |
 |---|---|---|
-| Đơn về | Quản lý | Tải file đơn từ Kênh Người Bán, vào **Nhập file**, kiểm tra cột, bấm Nhập. In tem trên Shopee |
-| Pick | Nhân viên | Quét mã trên tờ đơn, rồi quét từng món. Màn hình đỏ là sai hàng hoặc dư |
-| Pack | Nhân viên | Đóng gói, dán tem của đúng đơn đó. Mỗi đơn để một rổ để không dán nhầm |
-| Ship | Nhân viên | Quét tem trên hộp, xanh thì đưa shipper |
-| Cuối ngày | Quản lý | **Phiếu kho > Giảm hàng đã giao**, xem lại, bấm **Chốt phiếu** |
+| Pick | Nhân viên | Lấy hàng theo tờ đơn in từ Shopee |
+| Pack | Nhân viên | Vào **Pick & Pack**, quét mã đơn trên tờ in, quét từng món cho vào hộp, rồi quét lại mã đơn để kết thúc. Dán tem của đúng đơn đó |
+| Ship | Nhân viên | Quét tem trên hộp, xanh thì đưa shipper. Hãy quét **cùng một mã** với lúc đóng gói |
+| Cuối ngày | Quản lý | **Phiếu kho > Giảm hàng đã giao**: in hoặc tải Excel để kiểm tra, trừ kho trên KiotViet, rồi bấm **Chốt phiếu**. Hàng chuyển vào **Kho phụ** |
 
-**Nhập lại file đơn trước khi giao shipper.** Đơn khách vừa hủy sẽ bị chặn ở bước Ship. Ứng dụng chỉ biết đơn hủy từ file bạn nhập.
+Phần mềm không biết trong đơn Shopee có món gì, nên **không báo được khi đóng sai hàng**. Nhân viên phải đối chiếu với tờ in. File đầu tuần chỉ phát hiện đơn lệch số món.
 
-## 5. Hàng hoàn
+Phần mềm cũng không biết đơn nào khách vừa hủy. Trước khi giao shipper, hãy xem đơn hủy trên Shopee. Quản lý bấm **Hủy đơn** trong **Đơn hàng** thì đơn đó bị chặn ở bước Ship.
 
-1. **Báo hoàn:** mở đơn ở **Đơn hàng**, sửa số lượng nếu khách chỉ hoàn một phần, bấm **Báo hoàn**. Đơn Shopee báo hủy sau khi ship tự vào danh sách khi nhập lại file.
-2. **Nhận hàng:** vào **Hàng hoàn**, quét tem kiện. Nếu tem hoàn có mã khác, nhập mã đơn hàng. Chọn Nguyên vẹn hoặc Hư hỏng rồi quét từng món.
-3. **Thứ Hai hoặc thứ Ba:** **Phiếu kho > Cộng hàng hoàn**, bấm **Chốt phiếu**. Chỉ hàng nguyên vẹn được cộng lại. Phiếu ghi rõ từng món thuộc đơn nào.
-4. **Đối soát:** xem món chưa về, về thiếu, quá hạn. Mặc định chờ trên 10 ngày là quá hạn, quản lý sửa được. Hàng mất đã được đền thì mở đơn, bấm **Đã đền bù**.
+## 5. Kho phụ, hàng hoàn và việc đầu tuần
+
+Kho phụ là hàng đã trừ trên KiotViet nhưng chưa biết kết quả giao.
+
+| Việc | Kho phụ | KiotViet |
+|---|---|---|
+| Chốt phiếu giảm hàng đã giao | Cộng vào | Trừ theo phiếu |
+| Shopee báo **Hoàn thành** (file đầu tuần) | Trừ ra | Không đổi |
+| Quét nhận hàng hoàn | Trừ ra | Cộng theo phiếu thứ Hai |
+| Shopee báo hoàn, hủy hoặc giao không thành công nhưng hàng chưa về | Giữ lại, ghi "Chờ hoàn về" | Không đổi |
+| Bấm **Đã đền bù** | Trừ ra | Không đổi |
+
+Đơn Shopee ghi "Đã giao" vẫn nằm trong kho phụ, vì khách còn trả hàng được. Đơn chỉ ra khi chuyển sang "Hoàn thành".
+
+1. **Khi kiện hoàn về:** vào **Hàng hoàn**, quét mã đơn một lần là nhận đủ cả kiện. Mở kiện kiểm tra, thiếu hoặc hư món nào thì sửa số rồi bấm **Lưu số vừa sửa**. Nếu tem hoàn có mã khác thì gõ mã đơn hàng.
+2. **Thứ Hai:** quản lý vào **Đầu tuần**, nhập file đơn Shopee. Chọn khoảng ngày đủ dài để có cả các đơn còn trong kho phụ.
+3. Mở **Phiếu kho > Cộng hàng hoàn**, cộng kho trên KiotViet rồi bấm **Chốt phiếu**. Chỉ hàng nguyên vẹn được cộng lại.
+4. **Đối soát:** xem món hoàn chưa về, về thiếu, quá hạn. Mặc định chờ trên 10 ngày là quá hạn. Hàng mất đã được đền thì mở đơn, bấm **Đã đền bù**.
 
 ## 6. Tồn kho
 
-Tồn trong ứng dụng chỉ đổi khi chốt phiếu, nhập file hàng hóa hoặc sửa tay. Ứng dụng không nối với phần mềm bán hàng của bạn. Nếu bạn còn bán ở kênh khác, hãy nhập lại file tồn trước khi chốt phiếu, rồi dùng cột **Tồn sau** để làm phiếu kiểm kho trên phần mềm đó.
+Phần mềm không giữ tồn kho chính và không nối với KiotViet. Phiếu chỉ ghi số cần trừ hoặc cộng, quản lý làm phiếu kiểm kho trên KiotViet bằng tay.
 
 ## 7. Sao lưu và khôi phục
 
@@ -61,5 +74,6 @@ Cập nhật: đẩy mã mới lên nhánh `main` rồi triển khai lại trên
 | Đăng nhập đúng nhưng bị đưa về trang đăng nhập | Trang đang chạy http. Hãy dùng https. Chỉ khi chạy thử mới đặt `COOKIE_SECURE=0` |
 | Chưa đăng nhập được lần đầu | Xem nhật ký chạy trên Vibe Host. Nếu có dòng "CHƯA CÓ TÀI KHOẢN ADMIN" thì đặt `ADMIN_PASSWORD` rồi triển khai lại |
 | Quét không ăn | Bấm vào ô quét, tắt Unikey, kiểm tra máy quét có gửi Enter |
-| Báo "Không có đơn nào mang mã…" | Đơn chưa nhập, hoặc file nhập lúc Shopee chưa cấp mã vận đơn. Nhập lại file mới |
+| Báo "CHƯA ĐÓNG GÓI" ở bước Ship | Đơn chưa quét ở Pick & Pack, hoặc lúc đóng gói quét mã đơn còn lúc ship quét mã vận đơn. Quét lại đúng mã đã dùng |
+| Báo "MÃ LẠ" | Mã chưa có trong Hàng hóa. Nhập lại file KiotViet, hoặc bấm nút thêm nếu chắc là đúng hàng |
 | Quên mật khẩu nhân viên | Quản lý đặt lại ở **Tài khoản** |
