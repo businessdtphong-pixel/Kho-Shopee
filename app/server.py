@@ -1,9 +1,11 @@
 """Kho Shopee: quét đóng gói, quét ship, phiếu kiểm kho, kho phụ, hàng hoàn, đối soát."""
 import csv
 import datetime as dt
+import gzip
 import hashlib
 import hmac
 import io
+import json
 import os
 import re
 import secrets
@@ -12,6 +14,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.request
 from contextlib import contextmanager
 from functools import wraps
 
@@ -179,6 +182,122 @@ def backup_loop():
         except Exception as e:  # sao lưu lỗi không được làm dừng ứng dụng
             print("Sao lưu lỗi:", e, flush=True)
         time.sleep(3600)
+
+
+# ---------- Tự cập nhật hàng hóa ----------
+# Mỗi đêm KiotViet Master chép xong khoảng 2 giờ sáng. Phần mềm lấy danh mục từ địa chỉ HANG_HOA_URL lúc 3 giờ 40,
+# lỗi thì 30 phút sau thử lại cho tới khi được. Không đặt HANG_HOA_URL thì tắt.
+SYNC_URL = os.environ.get("HANG_HOA_URL", "").strip()
+SYNC_FROM = "03:40"
+
+
+def sync_key():
+    """Khóa tự tạo, chỉ nằm trong thư mục dữ liệu. Bên cho dữ liệu chỉ giữ dấu vân tay SHA-256."""
+    path = os.path.join(DATA, "hang-hoa.key")
+    if not os.path.exists(path):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(32))
+    with open(path) as f:
+        return f.read().strip()
+
+
+def sync_fetch():
+    req = urllib.request.Request(SYNC_URL, headers={"X-Kho-Key": sync_key(), "Accept-Encoding": "gzip", "User-Agent": "kho"})
+    with urllib.request.urlopen(req, timeout=90) as r:
+        data = r.read()
+    d = json.loads(gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data)
+    return d["at"], d["rows"]
+
+
+def sync_merge(con, data):
+    """Thêm hàng mới, sửa tên và mã vạch đã đổi. Không bao giờ xóa hàng. Trả về số hàng mới và số hàng đổi."""
+    src, bars, twice = {}, {}, set()
+    for sku, name, bc in data:
+        sku, bc = str(sku).strip().upper(), str(bc or "").strip().upper()
+        if not sku or len(sku) > 200:
+            continue
+        src[sku] = (" ".join(str(name or "").split()), bc)
+        if bc and bars.setdefault(bc, sku) != sku:
+            twice.add(bc)  # một mã vạch cho hai hàng: để trống, không đoán
+    have = {r["sku"]: (r["name"], r["barcode"] or "") for r in con.execute("SELECT sku,name,barcode FROM products")}
+    if len(src) < 0.8 * len(have):
+        raise ValueError(f"danh mục lấy về chỉ có {len(src)} mã, đang có {len(have)}: giữ danh sách cũ")
+    owner = {b: s for s, (_, b) in have.items() if b}
+    new, changed = [], []
+    for sku, (name, bc) in src.items():
+        old = have.get(sku)
+        if bc in twice:
+            bc = ""
+        if bc and owner.get(bc, sku) not in src:
+            bc = ""  # mã vạch đang thuộc hàng tự thêm trong phần mềm
+        if old is None:
+            new.append((sku, name, bc))
+        else:
+            keep = old[1] if not bc and old[1] not in twice else bc  # nguồn không có mã vạch thì giữ mã đang dùng
+            if (name or old[0], keep) != old:
+                changed.append((sku, name or old[0], keep))
+    con.executemany("UPDATE products SET barcode=NULL WHERE sku=?", [(s,) for s, _, _ in changed])
+    con.executemany("INSERT INTO products(sku,name) VALUES(?,?)", [(s, n) for s, n, _ in new])
+    con.executemany("UPDATE products SET name=? WHERE sku=?", [(n, s) for s, n, _ in changed])
+    skipped = 0
+    for s, _, b in new + changed:
+        if b:
+            skipped += con.execute("UPDATE OR IGNORE products SET barcode=? WHERE sku=?", (b, s)).rowcount == 0
+    return len(new), len(changed), skipped
+
+
+def sync_state(con):
+    r = con.execute("SELECT value FROM settings WHERE key='hang_hoa'").fetchone()
+    return json.loads(r["value"]) if r else {}
+
+
+def sync_once():
+    con = connect()
+    try:
+        st = sync_state(con)
+        st["tried"] = now()
+        try:
+            at, data = sync_fetch()
+            con.execute("BEGIN IMMEDIATE")
+            n, c, skipped = sync_merge(con, data)
+            st.update(ok=now(), source_at=at, new=n, changed=c, error="")
+            if n or c:
+                con.execute("INSERT INTO events(at,username,action,detail) VALUES(?,'tự động','Cập nhật hàng hóa',?)", (now(), f"{n} mã mới, {c} mã đổi"))
+            print(f"Cập nhật hàng hóa: {len(data)} mã trong danh mục, {n} mã mới, {c} mã đổi, {skipped} mã vạch bỏ qua.", flush=True)
+        except Exception as e:  # lỗi thì giữ nguyên danh sách cũ
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            st["error"] = str(e)[:200]
+            print("Cập nhật hàng hóa lỗi, giữ danh sách cũ:", e, flush=True)
+        con.execute("INSERT INTO settings VALUES('hang_hoa',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(st),))
+        if con.in_transaction:
+            con.execute("COMMIT")
+        return st
+    finally:
+        con.close()
+
+
+def sync_due(st, t):
+    """Đến 3 giờ 40 mà hôm nay chưa lấy được thì lấy, mỗi lần thử cách nhau 30 phút."""
+    if t[11:16] < SYNC_FROM or st.get("ok", "") >= f"{t[:10]} {SYNC_FROM}":
+        return False
+    last = st.get("tried")
+    return not last or (dt.datetime.fromisoformat(t) - dt.datetime.fromisoformat(last)).total_seconds() >= 1800
+
+
+def sync_loop():
+    print("Dấu vân tay khóa lấy hàng hóa:", hashlib.sha256(sync_key().encode()).hexdigest(), flush=True)
+    while True:
+        try:
+            con = connect()
+            st = sync_state(con)
+            con.close()
+            if sync_due(st, now()):
+                sync_once()
+        except Exception as e:
+            print("Vòng cập nhật hàng hóa lỗi:", e, flush=True)
+        time.sleep(300)
 
 
 app = Flask(__name__, static_folder=None)
@@ -426,7 +545,10 @@ def like_order(code):
 
 
 def known_product(code):
-    return one("SELECT sku,name FROM products WHERE barcode=?", code) or one("SELECT sku,name FROM products WHERE sku=?", code)
+    p = one("SELECT sku,name FROM products WHERE barcode=?", code) or one("SELECT sku,name FROM products WHERE sku=?", code)
+    if not p and re.fullmatch(r"KHO\d{6,}", code):  # tem nội bộ đã dán, sau đó KiotViet mới có mã vạch
+        p = one("SELECT sku,name FROM products WHERE id=?", int(code[3:]))
+    return p
 
 
 def order_code(v):
@@ -982,6 +1104,7 @@ def reconcile_xlsx():
 def products():
     q = str(request.args.get("q", "")).strip()
     return {"total": one("SELECT COUNT(*) n FROM products")["n"],
+            "sync": {**sync_state(db()), "on": bool(SYNC_URL)},
             "no_barcode": one("SELECT COUNT(*) n FROM products WHERE barcode IS NULL")["n"],
             "rows": rows("""SELECT * FROM products WHERE instr(upper(sku),upper(?))>0 OR instr(lower(name),lower(?))>0
               OR barcode=? ORDER BY sku LIMIT 200""", q, q, norm(q))}
@@ -1103,7 +1226,7 @@ def import_preview(kind):
         fields.append({"id": fid, "label": label, "required": req, "col": col,
                        "sample": next((r[col] for r in data if col < len(r) and r[col]), "") if col is not None else ""})
     # Chỉ trả tên cột, không trả tên, số điện thoại hay địa chỉ khách.
-    return {"head": head, "count": len(data), "more": len(data) >= PREVIEW - 10, "fields": fields}
+    return {"head": head, "count": len(data), "more": PREVIEW - 10 <= len(data) <= PREVIEW, "fields": fields}
 
 
 @api("/import/<kind>", "POST", admin=True)
@@ -1244,6 +1367,8 @@ app.secret_key = init()
 if __name__ == "__main__":
     from waitress import serve
     threading.Thread(target=backup_loop, daemon=True).start()
+    if SYNC_URL:
+        threading.Thread(target=sync_loop, daemon=True).start()
     port = int(os.environ.get("PORT", "3000"))
     print(f"Kho Shopee đang chạy ở cổng {port}, dữ liệu ở {DATA}", flush=True)
     serve(app, host=os.environ.get("HOST", "0.0.0.0"), port=port, threads=8)

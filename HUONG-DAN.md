@@ -15,7 +15,7 @@
 ## 3. Thiết lập lần đầu
 
 1. **Tài khoản** (bấm tên ở góc phải): tạo cho mỗi nhân viên một tài khoản, để lịch sử ghi đúng người quét.
-2. **Hàng hóa > Nhập từ file KiotViet**: nhập mã hàng, tên, mã vạch. Chỉ làm một lần, và làm lại khi có hàng mới.
+2. **Hàng hóa > Nhập từ file KiotViet**: nhập mã hàng, tên, mã vạch. Chỉ làm một lần. Sau đó hàng mới tự vào mỗi đêm khoảng 3 giờ 40 sáng, dòng đầu trang Hàng hóa ghi lần gần nhất; chỉ nhập lại file khi cần hàng mới ngay trong ngày.
 3. **Hàng hóa**: hàng chưa có mã vạch thì bấm **In tem** (tem 50 x 30 mm) rồi dán lên hộp giày.
 4. Tắt Unikey trên máy dùng để quét, vì bộ gõ tiếng Việt làm sai mã.
 
@@ -75,5 +75,5 @@ Cập nhật: đẩy mã mới lên nhánh `main` rồi triển khai lại trên
 | Chưa đăng nhập được lần đầu | Xem nhật ký chạy trên Vibe Host. Nếu có dòng "CHƯA CÓ TÀI KHOẢN ADMIN" thì đặt `ADMIN_PASSWORD` rồi triển khai lại |
 | Quét không ăn | Bấm vào ô quét, tắt Unikey, kiểm tra máy quét có gửi Enter |
 | Báo "CHƯA ĐÓNG GÓI" ở bước Ship | Đơn chưa quét ở Pick & Pack, hoặc lúc đóng gói quét mã đơn còn lúc ship quét mã vận đơn. Quét lại đúng mã đã dùng |
-| Báo "MÃ LẠ" | Mã chưa có trong Hàng hóa. Nhập lại file KiotViet, hoặc bấm nút thêm nếu chắc là đúng hàng |
+| Báo "MÃ LẠ" | Mã chưa có trong Hàng hóa. Hàng tạo trên KiotViet hôm nay thì sáng mai mới tự vào; cần ngay thì nhập lại file KiotViet, hoặc bấm nút thêm nếu chắc là đúng hàng |
 | Quên mật khẩu nhân viên | Quản lý đặt lại ở **Tài khoản** |

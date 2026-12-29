@@ -224,7 +224,7 @@ const pages = {
     const draw = async () => {
       const t = ++turn, d = await api('/products?q=' + encodeURIComponent($('#q').value));
       if (t !== turn || !$('#body')) return;
-      $('#body').innerHTML = `<p class="mute">${d.total} mã hàng, ${d.no_barcode} mã chưa có mã vạch riêng.</p>` + table(['Mã hàng','Tên hàng','Mã vạch',''], d.rows.map((p,i) => `<tr><td class="mono"><b>${esc(p.sku)}</b></td><td>${esc(p.name)}</td><td class="mono">${esc(p.barcode) || '<span class="mute">Chưa có</span>'}</td><td><div class="row" style="margin:0;flex-wrap:nowrap"><button data-l="${i}">In tem</button>${admin ? `<button data-e="${i}">Sửa</button>` : ''}</div></td></tr>`), 'Không có mã hàng nào.');
+      $('#body').innerHTML = `<p class="mute">${d.total} mã hàng, ${d.no_barcode} mã chưa có mã vạch riêng.${!d.sync.on ? '' : d.sync.ok ? ` Tự cập nhật từ KiotViet mỗi đêm, lần gần nhất ${when(d.sync.ok)}: ${d.sync.new} mã mới.` : ' Tự cập nhật từ KiotViet mỗi đêm, chưa chạy lần nào.'}</p>${d.sync.on && d.sync.error ? `<p class="err">Lần cập nhật ${when(d.sync.tried)} bị lỗi, đang dùng danh sách cũ. Phần mềm tự thử lại sau 30 phút.</p>` : ''}` + table(['Mã hàng','Tên hàng','Mã vạch',''], d.rows.map((p,i) => `<tr><td class="mono"><b>${esc(p.sku)}</b></td><td>${esc(p.name)}</td><td class="mono">${esc(p.barcode) || '<span class="mute">Chưa có</span>'}</td><td><div class="row" style="margin:0;flex-wrap:nowrap"><button data-l="${i}">In tem</button>${admin ? `<button data-e="${i}">Sửa</button>` : ''}</div></td></tr>`), 'Không có mã hàng nào.');
       document.querySelectorAll('[data-e]').forEach(b => b.onclick = () => edit(d.rows[b.dataset.e]));
       document.querySelectorAll('[data-l]').forEach(b => b.onclick = () => label(d.rows[b.dataset.l]));
     };
@@ -256,7 +256,7 @@ const pages = {
       <div class="card"><h2 style="margin-top:0">1. Nhập file đơn Shopee</h2><p class="mute">Tải file .xlsx từ Kênh Người Bán, chọn khoảng ngày đủ dài để có cả các đơn còn trong kho phụ. Phần mềm chỉ lưu mã đơn, mã vận đơn và trạng thái, không lưu tên, số điện thoại hay địa chỉ khách.</p><input type="file" accept=".xlsx,.csv" aria-label="File đơn Shopee"><div id="map"></div></div>
       <div class="card"><h2 style="margin-top:0">2. Cộng hàng hoàn vào kho</h2><p><span id="n1">${s.return_no_slip}</span> món hoàn đã quét về, chưa lên phiếu.</p><a class="btn" href="#phieu/hoan">Mở phiếu cộng hàng hoàn</a></div>
       <div class="card"><h2 style="margin-top:0">3. Xem hàng hoàn chưa về</h2><p><span id="n2">${s.missing}</span> món chưa về, trong đó <span id="n3">${s.overdue}</span> món quá hạn.</p><a class="btn" href="#doisoat">Mở đối soát</a></div>`
-      : `<h1>Nhập danh sách hàng</h1><div class="card"><p class="mute">Xuất danh sách hàng hóa từ KiotViet rồi chọn file ở đây. Chỉ cần làm một lần, và làm lại khi có hàng mới. Nhập lại không bị trùng.</p><input type="file" accept=".xlsx,.csv" aria-label="File hàng hóa"><div id="map"></div></div>`);
+      : `<h1>Nhập danh sách hàng</h1><div class="card"><p class="mute">Xuất danh sách hàng hóa từ KiotViet rồi chọn file ở đây. Hàng mới được tự cập nhật mỗi đêm, chỉ cần nhập file khi muốn có hàng mới ngay trong ngày. Nhập lại không bị trùng.</p><input type="file" accept=".xlsx,.csv" aria-label="File hàng hóa"><div id="map"></div></div>`);
     const inp = $('input[type=file]'), box = $('#map');
     inp.onchange = async () => {
       const file = inp.files[0]; if (!file) return;
