@@ -3,7 +3,7 @@
 ## 1. Cần chuẩn bị
 
 - Tài khoản Vibe Host còn chỗ cho một website, khoảng 0,2 CPU và 512 MB RAM.
-- Máy quét mã vạch loại giả lập bàn phím, đặt chế độ gửi Enter sau mỗi mã. Điện thoại cũng quét được bằng camera.
+- Máy quét mã vạch loại giả lập bàn phím, đặt chế độ gửi Enter sau mỗi mã. Điện thoại quét được bằng camera: mở trang bằng Chrome hoặc Safari, vào trang quét, bấm **Camera** một lần. Từ đó camera tự bật ở mọi trang quét, thấy mã vạch hoặc mã QR là tự nhận và chuyển bước. Món thứ hai cùng mã: đưa máy ra khỏi mã khoảng 2 giây rồi quét lại.
 
 ## 2. Cài trên Vibe Host
 
@@ -74,6 +74,7 @@ Cập nhật: đẩy mã mới lên nhánh `main` rồi triển khai lại trên
 | Đăng nhập đúng nhưng bị đưa về trang đăng nhập | Trang đang chạy http. Hãy dùng https. Chỉ khi chạy thử mới đặt `COOKIE_SECURE=0` |
 | Chưa đăng nhập được lần đầu | Xem nhật ký chạy trên Vibe Host. Nếu có dòng "CHƯA CÓ TÀI KHOẢN ADMIN" thì đặt `ADMIN_PASSWORD` rồi triển khai lại |
 | Quét không ăn | Bấm vào ô quét, tắt Unikey, kiểm tra máy quét có gửi Enter |
+| Camera điện thoại không nhận mã | Đưa mã vào giữa khung trắng, để mã chiếm hơn nửa bề ngang, giữ yên cho nét. Mã nhỏ thì bấm Phóng to, chỗ tối thì bấm Đèn (nếu máy có hai nút này) |
 | Báo "CHƯA ĐÓNG GÓI" ở bước Ship | Đơn chưa quét ở Pick & Pack, hoặc lúc đóng gói quét mã đơn còn lúc ship quét mã vận đơn. Quét lại đúng mã đã dùng |
 | Báo "MÃ LẠ" | Mã chưa có trong Hàng hóa. Hàng tạo trên KiotViet hôm nay thì sáng mai mới tự vào; cần ngay thì nhập lại file KiotViet, hoặc bấm nút thêm nếu chắc là đúng hàng |
 | Quên mật khẩu nhân viên | Quản lý đặt lại ở **Tài khoản** |

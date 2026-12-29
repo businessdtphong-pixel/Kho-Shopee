@@ -5,7 +5,7 @@ const STATUS = {cho_pick:['Đang đóng','wait'], da_pick:['Đã đóng, chờ s
 const RSTATE = {cho_ve:['Báo hoàn','wait'], den_bu:['Đã đền bù','']};
 const tag = (t, c='') => `<span class="tag ${c}">${esc(t)}</span>`;
 const when = s => s ? `${s.slice(8,10)}/${s.slice(5,7)}/${s.slice(0,4)} ${s.slice(11,16)}` : '';
-let me = null, camera = null;
+let me = null, camera = null, stream = null, step = '';
 
 async function api(path, data) {
   const opt = data === undefined ? {} : {method:'POST', headers:{'X-App':'kho'}};
@@ -30,7 +30,7 @@ function beep(ok) {
   } catch {}
   if (!ok && navigator.vibrate) navigator.vibrate([200,80,200]);
 }
-function say(text, kind) { const m = $('#msg'); if (m) { m.className = 'msg ' + (kind || ''); m.textContent = text; } if (kind) beep(kind === 'ok'); }
+function say(text, kind) { if (camera && kind) flash(kind); const m = $('#msg'); if (m) { m.className = 'msg ' + (kind || ''); m.textContent = text; } if (kind) beep(kind === 'ok'); }
 
 /* Ô quét: máy quét gõ mã rồi Enter. Các lần quét xếp hàng, không lần nào bị rơi. */
 const scanBox = ph => `<form class="scan" id="scan"><input id="code" placeholder="${ph}" aria-label="${ph}" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
@@ -38,27 +38,98 @@ const scanBox = ph => `<form class="scan" id="scan"><input id="code" placeholder
 let queue = Promise.resolve();
 function bindScan(fn) {
   const page = location.hash;
-  const run = code => { code = code.trim(); if (!code) return;
-    queue = queue.then(async () => { if (location.hash === page) { try { await fn(code); } catch (e) { say(e.message, 'bad'); } } }); };
+  const run = code => { code = code.trim(); if (!code) return queue;
+    return queue = queue.then(async () => { if (location.hash === page) { try { await fn(code); } catch (e) { say(e.message, 'bad'); } } }); };
   $('#scan').onsubmit = e => { e.preventDefault(); const v = $('#code').value; $('#code').value = ''; run(v); };
-  $('#camBtn').onclick = () => camera ? stopCam() : startCam(run);
-  $('#code').focus();
+  $('#camBtn').onclick = () => { if (camera) { camSaved(false); stopCam(); } else startCam(run); };
+  if (phone && camSaved()) startCam(run); else focusCode();
 }
 document.addEventListener('click', e => { if ($('#code') && !camera && !document.querySelector('dialog[open]') && !e.target.closest('input,select,button,a')) $('#code').focus(); });
-async function startCam(run) {
-  try {
-    if (!window.isSecureContext) throw 0;
-    if (!window.Html5Qrcode) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = '/static/vendor/html5-qrcode.min.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
-    let last = '', at = 0;
-    camera = new Html5Qrcode('cam');
-    await camera.start({facingMode:'environment'}, {fps:10, qrbox:(w,h) => ({width:Math.floor(w*.85), height:Math.floor(h*.5)})}, t => {
-      if (t === last && Date.now() - at < 2500) return;
-      last = t; at = Date.now(); run(t);
-    });
-    $('#camBtn').textContent = 'Tắt camera';
-  } catch { camera = null; say(window.isSecureContext ? 'Không mở được camera. Hãy cho phép trình duyệt dùng camera.' : 'Camera chỉ chạy khi trang dùng https.', 'bad'); }
+const phone = matchMedia('(pointer:coarse)').matches;
+/* Đang quét bằng camera thì không đưa con trỏ vào ô gõ, kẻo bàn phím điện thoại bật lên che màn hình. */
+const focusCode = () => { if (!camera) $('#code')?.focus(); };
+/* Nhớ là máy này quét bằng camera: mở trang quét nào cũng tự bật camera. */
+const camSaved = v => { try { if (v === undefined) return localStorage.cam === '1'; localStorage.cam = v ? '1' : '0'; } catch { return false; } };
+const setStep = s => { step = s; const e = $('#camStep'); if (e) e.textContent = s; };
+const flash = kind => { const c = $('#cam'); if (!c) return; c.classList.remove('ok', 'bad'); void c.offsetWidth; c.classList.add(kind); };
+document.addEventListener('pointerdown', () => { try { audio ??= new AudioContext(); audio.resume(); } catch {} }, {passive:true}); // iPhone chỉ cho kêu sau khi chạm màn hình
+const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+
+/* Bộ đọc mã ZXing (bản C++ dịch sang WebAssembly), nằm sẵn trên máy chủ, dùng chung cho mọi điện thoại. Trả về các mã đang thấy. */
+const READ = {formats:['QRCode','Code128','Code39','Code93','EAN13','EAN8','UPCA'], tryHarder:true, tryRotate:true, tryInvert:false, tryDownscale:true, maxNumberOfSymbols:6};
+let readerReady;
+const getReader = () => readerReady ??= makeReader().catch(() => { readerReady = null; throw {name:'NoReader'}; });
+async function makeReader() {
+  const lib = '/static/vendor/zxing-reader-3.1.9';
+  if (!window.ZXingWASM) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = lib + '.js'; s.onload = ok; s.onerror = no; document.head.append(s); });
+  await ZXingWASM.prepareZXingModule({overrides:{locateFile: () => lib + '.wasm'}, fireImmediately:true});
+  const cv = document.createElement('canvas'), g = cv.getContext('2d', {willReadFrequently:true});
+  return async (v, turn) => {
+    /* Chỉ đọc phần hình đang hiện trên màn hình, ở độ nét gốc. Xen kẽ: dải giữa khung (mã vạch), rồi cả khung (mã to, mã QR). */
+    const k = Math.max(v.clientWidth / v.videoWidth, v.clientHeight / v.videoHeight) || 1;
+    const w = Math.min(v.videoWidth, v.clientWidth / k || v.videoWidth), h = Math.min(v.videoHeight, v.clientHeight / k || v.videoHeight) * (turn % 2 ? 1 : .56);
+    const z = Math.min(1, 1400 / Math.max(w, h)), W = cv.width = Math.round(w * z), H = cv.height = Math.round(h * z);
+    g.drawImage(v, (v.videoWidth - w) / 2, (v.videoHeight - h) / 2, w, h, 0, 0, W, H);
+    const far = r => { const p = r.position; return Math.hypot((p.topLeft.x + p.bottomRight.x - W) / 2, (p.topLeft.y + p.bottomRight.y - H) / 2); };
+    const all = (await ZXingWASM.readBarcodes(g.getImageData(0, 0, W, H), READ)).filter(r => r.isValid && r.text);
+    return all.sort((x, y) => far(x) - far(y)).map(r => ({text:/^(EAN|UPC)/.test(r.format) ? r.text.replace(/^0(?=\d{12}$)/, '') : r.text, qr:r.format.startsWith('QR')})); // gần tâm khung nhất đứng đầu; UPC-A bỏ số 0 thêm vào, cho giống máy quét
+  };
 }
-async function stopCam() { const c = camera; camera = null; if (c) { try { await c.stop(); c.clear(); } catch {} } if ($('#camBtn')) $('#camBtn').textContent = 'Camera'; }
+
+const AWAY = 2000; // một mã phải ra khỏi khung hình chừng này mới được nhận lần nữa
+const CAMERR = {NotAllowedError:'Trình duyệt đang chặn camera. Mở phần cài đặt của trang này, cho phép Camera rồi tải lại trang.', NotFoundError:'Máy này không có camera.', NotReadableError:'Camera đang được ứng dụng khác dùng. Tắt ứng dụng đó rồi thử lại.',
+  NoReader:'Không tải được bộ đọc mã. Kiểm tra mạng rồi tải lại trang.', Insecure:'Camera chỉ chạy khi trang dùng https.', NoApi:'Trình duyệt này không cho dùng camera. Nếu đang mở trong Zalo hoặc Facebook, hãy mở trang bằng Chrome hoặc Safari.'};
+async function startCam(run) {
+  const cam = camera = {};
+  $('#camBtn').textContent = 'Tắt camera'; document.activeElement?.blur?.();
+  try {
+    if (!window.isSecureContext) throw {name:'Insecure'};
+    if (!navigator.mediaDevices?.getUserMedia) throw {name:'NoApi'};
+    if (!stream?.getVideoTracks().some(t => t.readyState === 'live')) {
+      const s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}}});
+      if (camera !== cam) return s.getTracks().forEach(t => t.stop());
+      stream = s;
+    }
+    const read = await getReader();
+    if (camera !== cam) return;
+    const track = stream.getVideoTracks()[0], caps = track.getCapabilities?.() || {}, set = c => track.applyConstraints({advanced:[c]}).catch(() => {});
+    if (caps.focusMode?.includes('continuous')) set({focusMode:'continuous'});
+    document.body.classList.add('camon');
+    $('#cam').innerHTML = `<video playsinline muted autoplay></video><i></i><b id="camStep">${esc(step)}</b><div class="camtools">${caps.torch ? '<button type="button" id="torch">Đèn</button>' : ''}${caps.zoom?.max >= 2 ? '<button type="button" id="zoom">Phóng to</button>' : ''}</div>`;
+    let lit = false, near = false;
+    if ($('#torch')) $('#torch').onclick = () => { lit = !lit; set({torch:lit}); };
+    if ($('#zoom')) $('#zoom').onclick = () => { near = !near; set({zoom: near ? 2 : Math.max(1, caps.zoom.min)}); $('#zoom').textContent = near ? 'Thu nhỏ' : 'Phóng to'; };
+    const v = $('#cam video'); v.muted = true; v.srcObject = stream; await v.play().catch(() => {});
+    camSaved(true);
+    try { cam.lock = await navigator.wakeLock?.request('screen'); } catch {}
+    track.onended = () => { if (camera !== cam) return; stopCam(); if (document.hidden) camAgain = () => startCam(run); else startCam(run); }; // khóa màn hình làm tắt camera: mở lại khi quay về
+    camLoop(cam, v, read, run);
+  } catch (e) { if (camera === cam) { stopCam(); say(CAMERR[e?.name] || 'Không mở được camera. Hãy tải lại trang rồi thử lại.', 'bad'); } }
+}
+let camAgain = () => {};
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; const f = camAgain; camAgain = () => {}; f(); $('#cam video')?.play().catch(() => {}); });
+/* Đọc liên tục, thấy mã là nhận ngay. Mã còn nằm trong khung hình thì chỉ tính một lần, dù trong khung có nhiều mã. */
+async function camLoop(cam, v, read, run) {
+  const seen = new Map(); let maybe = '', busy = false, turn = 0;
+  while (camera === cam && v.isConnected) {
+    const t0 = performance.now();
+    if (v.videoWidth && !document.hidden) {
+      const all = await read(v, turn++).catch(() => []), now = performance.now();
+      if (camera !== cam) return;
+      for (const [k, at] of seen) if (now - at > AWAY && !busy) seen.delete(k);
+      for (const r of all) if (seen.has(r.text)) seen.set(r.text, now);
+      const c = all[0]; // chỉ nhận mã gần tâm nhất
+      if (c && !seen.has(c.text) && !busy && !document.querySelector('dialog[open]')) {
+        if (!c.qr && maybe !== c.text) maybe = c.text; // mã vạch phải đọc hai lần giống nhau mới nhận
+        else { maybe = ''; busy = true; seen.set(c.text, now);
+          run(c.text).finally(() => { const t = performance.now(); for (const k of seen.keys()) seen.set(k, t); busy = false; }); }
+      }
+    }
+    await sleep(Math.max(20, 100 - (performance.now() - t0)));
+  }
+}
+function pauseCam() { camera?.lock?.release?.().catch(() => {}); camera = null; camAgain = () => {}; document.body.classList.remove('camon'); if ($('#cam')) { $('#cam').innerHTML = ''; $('#cam').className = ''; } if ($('#camBtn')) $('#camBtn').textContent = 'Camera'; }
+function stopCam() { pauseCam(); stream?.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null; }
 
 const table = (head, body, empty) => body.length
   ? `<div class="tablewrap"><table><thead><tr>${head.map(h => `<th class="${h[0]==='#'?'n':''}">${esc(h.replace(/^#/, ''))}</th>`).join('')}</tr></thead><tbody>${body.join('')}</tbody></table></div>`
@@ -66,7 +137,7 @@ const table = (head, body, empty) => body.length
 const view = html => { $('main').innerHTML = html; };
 const on = (sel, fn) => document.querySelectorAll(sel).forEach(b => b.onclick = async () => {
   b.disabled = true; try { await fn(b); } catch (e) { $('#msg') ? say(e.message, 'bad') : alertBox(e.message); } finally { b.disabled = false; } });
-function modal(html) { const d = document.createElement('dialog'); d.innerHTML = html; document.body.append(d); d.onclose = () => { d.remove(); $('#code')?.focus(); }; d.showModal(); d.querySelectorAll('[data-x]').forEach(b => b.onclick = () => d.close()); return d; }
+function modal(html) { const d = document.createElement('dialog'); d.innerHTML = html; document.body.append(d); d.onclose = () => { d.remove(); focusCode(); }; d.showModal(); d.querySelectorAll('[data-x]').forEach(b => b.onclick = () => d.close()); return d; }
 const alertBox = t => modal(`<p>${esc(t)}</p><button data-x class="main">Đóng</button>`);
 const ask = (t, yes) => new Promise(ok => { const d = modal(`<p>${esc(t)}</p><div class="row"><button class="main" id="yes">${esc(yes)}</button><button data-x>Quay lại</button></div>`); let v = false; d.querySelector('#yes').onclick = () => { v = true; d.close(); }; d.addEventListener('close', () => ok(v)); });
 
@@ -91,23 +162,26 @@ const pages = {
     const draw = () => {
       $('#extra').innerHTML = '';
       const packing = o && o.status === 'cho_pick';
+      setStep(!packing ? 'Bước 1: quét mã đơn' : o.items.length ? `Bước 2: quét món tiếp (${total()} món). Hết thì quét lại mã đơn` : 'Bước 2: quét món hàng');
       $('#body').innerHTML = !o ? '' : `<div class="card"><b class="mono">${esc(o.code)}</b>${o.tracking && o.tracking !== o.code ? ` <span class="mute mono">${esc(o.tracking)}</span>` : ''}<br>${packing ? 'Đang đóng' : 'Đã đóng xong'}: <b>${total()} món</b></div>` +
         table(['#Số món','Hàng', ...(packing ? [''] : [])], o.items.map(i => `<tr><td class="n big">${i.picked}</td><td><b class="mono">${esc(i.sku)}</b><br>${esc(i.name)}</td>${packing ? `<td class="n"><button class="warn" style="white-space:nowrap" data-minus="${i.id}">Bớt 1</button></td>` : ''}</tr>`), 'Chưa có món nào.') +
-        `<div class="row">${packing ? '<button class="main" id="finish">Xong đơn</button><button id="leave">Để dở, làm đơn khác</button>' : '<button id="reopen">Mở lại để sửa</button>'}</div>`;
-      on('[data-minus]', async b => { o = await api('/pack/minus', {order_id:o.id, item_id:+b.dataset.minus}); draw(); say(`Đã bớt 1 món. Còn ${total()} món`); $('#code').focus(); });
+        `<div class="row packbar">${packing ? '<button class="main" id="finish">Xong đơn</button><button id="leave">Để dở, làm đơn khác</button>' : '<button id="reopen">Mở lại để sửa</button>'}</div>`;
+      on('[data-minus]', async b => { o = await api('/pack/minus', {order_id:o.id, item_id:+b.dataset.minus}); draw(); say(`Đã bớt 1 món. Còn ${total()} món`); focusCode(); });
       on('#finish', finish);
-      on('#leave', () => { o = null; draw(); say('Quét mã đơn khác'); $('#code').focus(); });
-      on('#reopen', async () => { o = await api('/pack/reopen', {order_id:o.id}); draw(); say('Đơn đã mở lại. Quét thêm hoặc bớt món'); $('#code').focus(); });
+      on('#leave', () => { o = null; draw(); say('Quét mã đơn khác'); focusCode(); });
+      on('#reopen', async () => { o = await api('/pack/reopen', {order_id:o.id}); draw(); say('Đơn đã mở lại. Quét thêm hoặc bớt món'); focusCode(); });
     };
-    const finish = async () => { o = await api('/pack/finish', {order_id:o.id}); draw(); say(`XONG ĐƠN: ${total()} món. Dán tem rồi quét đơn tiếp theo`, 'ok'); $('#code').focus(); };
+    const finish = async () => { o = await api('/pack/finish', {order_id:o.id}); draw(); say(`XONG ĐƠN: ${total()} món. Dán tem rồi quét đơn tiếp theo`, 'ok'); focusCode(); };
     const add = async (code, force) => { const r = await api('/pack/scan', {order:o.code, code, force}); o = r.order; draw(); say(`${r.item}${r.count > 1 ? ` (món thứ ${r.count})` : ''}. Tổng ${r.total} món`, 'ok'); };
+    draw();
     bindScan(async code => {
       const up = code.toUpperCase();
       $('#extra').innerHTML = '';
       if (o && o.status === 'cho_pick') {
-        if (mine(up)) return finish();
+        if (mine(up)) { if (camera && !o.items.length) return say('Đã nhận mã đơn này. Đưa máy sang món hàng'); return finish(); }
         try { return await add(code); }
         catch (e) {
+          if (camera && !o.items.length && e.message.startsWith('ĐƠN ')) return say('Đã nhận mã đơn. Đưa máy sang món hàng'); // tờ in có nhiều mã nằm cạnh nhau
           if (e.data?.unknown) {
             $('#extra').innerHTML = `<div class="row"><button id="force">Đúng là hàng này, vẫn thêm ${esc(e.data.unknown)}</button></div>`;
             on('#force', () => add(e.data.unknown, true));
@@ -121,6 +195,7 @@ const pages = {
   },
 
   async ship() {
+    setStep('Quét tem trên hộp');
     view(`<h1>Ship</h1>${scanBox('Quét tem trên hộp')}<div id="msg" class="msg" role="status">Quét tem trên hộp trước khi giao shipper</div><div id="body"></div>`);
     const draw = async () => {
       const d = await api('/ship/today');
@@ -133,6 +208,7 @@ const pages = {
   },
 
   async hoan() {
+    setStep('Quét mã đơn hoàn');
     let o = null;
     view(`<h1>Nhận hàng hoàn</h1>${scanBox('Quét mã đơn hoàn')}<div id="msg" class="msg" role="status">Quét tem của kiện hoàn, hoặc gõ mã đơn hàng</div><div id="body"></div>`);
     const draw = () => {
@@ -144,9 +220,9 @@ const pages = {
         `<div class="row"><button class="main" id="save">Lưu số vừa sửa</button><button class="warn" id="undo">Quét nhầm, gỡ ra</button></div>`;
       on('#save', async () => {
         const items = {}; document.querySelectorAll('[data-i]').forEach(x => { (items[x.dataset.i] ??= {})[x.dataset.c] = x.value; });
-        o = await api('/return/set', {order_id:o.id, items}); draw(); say(`ĐÃ LƯU: ${count()}`, 'ok'); $('#code').focus();
+        o = await api('/return/set', {order_id:o.id, items}); draw(); say(`ĐÃ LƯU: ${count()}`, 'ok'); focusCode();
       });
-      on('#undo', async () => { if (!await ask(`Gỡ đơn ${o.code} khỏi hàng đã nhận?`, 'Gỡ ra')) return; await api('/return/undo', {order_id:o.id}); o = null; draw(); say('Đã gỡ. Quét kiện khác'); $('#code').focus(); });
+      on('#undo', async () => { if (!await ask(`Gỡ đơn ${o.code} khỏi hàng đã nhận?`, 'Gỡ ra')) return; await api('/return/undo', {order_id:o.id}); o = null; draw(); say('Đã gỡ. Quét kiện khác'); focusCode(); });
     };
     const count = () => { const all = o.items.reduce((n,i) => n + i.returned, 0), bad = o.items.reduce((n,i) => n + i.damaged, 0); return `${all} món về${bad ? `, trong đó ${bad} hư` : ''}`; };
     bindScan(async code => {
@@ -323,11 +399,12 @@ function shell() {
 }
 async function route() {
   if (!me) return;
-  await stopCam(); document.querySelectorAll('dialog').forEach(d => d.close());
+  pauseCam(); document.querySelectorAll('dialog').forEach(d => d.close());
   let [p, arg] = location.hash.slice(1).split('/'); if (!Object.hasOwn(pages, p) || (p === 'nhap' && me.role !== 'admin')) p = 'tongquan';
   document.querySelectorAll('[data-n]').forEach(a => a.classList.toggle('on', a.dataset.n === (p === 'xemphieu' ? 'phieu' : p === 'nhap' && arg === 'products' ? 'hanghoa' : p)));
   scrollTo(0, 0);
   try { await pages[p](arg); } catch (e) { if (me) view(`<p class="err">${esc(e.message)}</p>`); }
+  if (!camera && !camSaved() || !$('#cam')) stopCam(); // chuyển giữa các trang quét thì camera vẫn mở
 }
 addEventListener('hashchange', route);
 api('/me').then(u => { me = u; shell(); }).catch(login);
