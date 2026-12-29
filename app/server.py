@@ -127,9 +127,12 @@ def log(action, order_id=None, detail=""):
 
 def init():
     os.makedirs(DATA, exist_ok=True)
+    existed = os.path.exists(DB)
     con = connect()
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    count = con.execute("SELECT (SELECT COUNT(*) FROM orders), (SELECT COUNT(*) FROM users)").fetchone()
+    print(f"Mở dữ liệu có sẵn: {count[0]} đơn, {count[1]} tài khoản." if existed else "Tạo dữ liệu mới.", flush=True)
     con.execute("INSERT OR IGNORE INTO settings VALUES('overdue_days','10')")
     if not con.execute("SELECT 1 FROM users").fetchone():
         pw = os.environ.get("ADMIN_PASSWORD", "")
