@@ -1,0 +1,11 @@
+.env
+data/
+sao-luu/
+*.db
+*.db-wal
+*.db-shm
+*.xlsx
+*.csv
+khoa-tai.txt
+__pycache__/
+*.pyc
