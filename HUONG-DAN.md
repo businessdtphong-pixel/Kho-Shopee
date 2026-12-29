@@ -3,7 +3,7 @@
 ## 1. Cần chuẩn bị
 
 - Tài khoản Vibe Host còn chỗ cho một website, khoảng 0,2 CPU và 512 MB RAM.
-- Máy quét mã vạch loại giả lập bàn phím, đặt chế độ gửi Enter sau mỗi mã. Điện thoại quét được bằng camera: mở trang bằng Chrome hoặc Safari, vào trang quét, bấm **Camera** một lần. Từ đó camera tự bật ở mọi trang quét, thấy mã vạch hoặc mã QR là tự nhận và chuyển bước. Món thứ hai cùng mã: đưa máy ra khỏi mã khoảng 2 giây rồi quét lại.
+- Máy quét mã vạch loại giả lập bàn phím, đặt chế độ gửi Enter sau mỗi mã. Điện thoại quét được bằng camera: mở trang bằng Chrome hoặc Safari, đăng nhập, chạm vào nút hình của mục cần làm. Số đỏ trên nút là số việc đang chờ; mũi tên ở góc trái để quay về. Vào Pick & Pack, Ship hay Hàng hoàn thì camera tự bật (lần đầu bấm cho phép dùng camera), thấy mã vạch hoặc mã QR là tự nhận và chuyển bước. Bấm **Tắt** thì camera không tự bật nữa, bấm **Camera** để bật lại; **Gõ mã** để nhập tay. Món thứ hai cùng mã: đưa máy ra khỏi mã khoảng 2 giây rồi quét lại.
 
 ## 2. Cài trên Vibe Host
 

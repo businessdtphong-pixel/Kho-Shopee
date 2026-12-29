@@ -18,7 +18,7 @@ import urllib.request
 from contextlib import contextmanager
 from functools import wraps
 
-from flask import Flask, g, jsonify, request, send_file, send_from_directory, session
+from flask import Flask, g, jsonify, request, send_file, session
 from openpyxl import Workbook, load_workbook
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -337,6 +337,10 @@ def headers(r):
     r.headers["Referrer-Policy"] = "no-referrer"
     if request.path.startswith("/api/"):
         r.headers["Cache-Control"] = "no-store"
+        if r.is_json and "gzip" in request.headers.get("Accept-Encoding", "") and r.content_length and r.content_length > 1400:
+            r.set_data(gzip.compress(r.get_data(), 5))
+            r.headers["Content-Encoding"] = "gzip"
+            r.headers["Vary"] = "Accept-Encoding, Cookie"
     return r
 
 
@@ -365,14 +369,52 @@ def api(path, method="GET", admin=False, public=False):
     return deco
 
 
+# File giao diện được đọc và nén sẵn lúc khởi động. File có số phiên bản trong địa chỉ thì điện thoại giữ lại, không tải lại.
+TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8", ".wasm": "application/wasm",
+         ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".txt": "text/plain; charset=utf-8"}
+
+
+def load_static():
+    root, files = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"), {}
+    for folder, _, names in os.walk(root):
+        for n in names:
+            path = os.path.join(folder, n)
+            with open(path, "rb") as f:
+                files[os.path.relpath(path, root).replace(os.sep, "/")] = f.read()
+    ver = hashlib.sha256(b"".join(files[k] for k in sorted(files))).hexdigest()[:10]
+    files["index.html"] = files["index.html"].replace(b"__V__", ver.encode())
+    out = {}
+    for k, data in files.items():
+        ext = os.path.splitext(k)[1]
+        out[k] = (data, None if ext in (".webp", ".png") else gzip.compress(data, 9, mtime=0), TYPES.get(ext, "application/octet-stream"), hashlib.sha256(data).hexdigest()[:20])
+    return out, ver
+
+
+STATIC, VERSION = load_static()
+
+
+def send_static(name, keep=False):
+    if name not in STATIC:
+        raise Err("Không tìm thấy.", 404)
+    data, packed, kind, tag = STATIC[name]
+    zipped = packed is not None and "gzip" in request.headers.get("Accept-Encoding", "")
+    r = app.response_class(packed if zipped else data, content_type=kind)
+    if zipped:
+        r.headers["Content-Encoding"] = "gzip"
+    r.headers["Vary"] = "Accept-Encoding"
+    r.headers["Cache-Control"] = "public, max-age=31536000, immutable" if keep else "no-cache"
+    r.set_etag(tag + ("-gz" if zipped else ""))
+    return r.make_conditional(request)
+
+
 @app.get("/")
 def index():
-    return send_from_directory(os.path.join(os.path.dirname(__file__), "static"), "index.html", max_age=0)
+    return send_static("index.html")
 
 
 @app.get("/static/<path:p>")
 def static_file(p):
-    return send_from_directory(os.path.join(os.path.dirname(__file__), "static"), p, max_age=0)
+    return send_static(p, request.args.get("v") == VERSION or re.search(r"-\d[\d.]*\.\w+$", p) is not None)
 
 
 @app.get("/healthz")
