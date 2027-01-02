@@ -1,6 +1,7 @@
 'use strict';
 const VER = new URL(document.currentScript.src).search;
 const small = matchMedia('(max-width:760px)'); // giao diện điện thoại
+const desk = matchMedia('(min-width:761px) and (any-pointer:fine)'); // máy tính có chuột
 const script = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.append(s); });
 const LOGO = '<svg class="logo" viewBox="173.4 84.6 232.4 232.4" aria-hidden="true"><path fill="currentColor" d="M251 222.3C261.7 219 273.1 217.2 284.9 217.2C325.9 217.2 361.8 238.5 382.4 270.6C393.2 256.2 400.7 239.3 403.9 220.8C383.6 203.4 357.2 192.8 328.3 192.8C298.6 192.8 271.5 203.9 251 222.3M173.5 200.8C186.8 205.4 201.1 208 215.9 208C280.7 208 334.2 159.9 342.6 97.5C326.7 89.3 308.7 84.7 289.6 84.7C289.6 148.8 237.6 200.8 173.5 200.8M289.6 84.7C225.5 84.7 173.5 136.7 173.5 200.8C173.5 264.9 225.5 316.9 289.6 316.9C353.7 316.9 405.7 264.9 405.7 200.8C405.7 136.7 353.7 84.7 289.6 84.7M289.6 87.5C319.8 87.5 348.3 99.3 369.7 120.7C391.1 142.1 402.9 170.5 402.9 200.8C402.9 231 391.1 259.5 369.7 280.9C348.3 302.3 319.8 314 289.6 314C259.3 314 230.9 302.3 209.5 280.9C188.1 259.5 176.3 231 176.3 200.8C176.3 170.5 188.1 142.1 209.5 120.7C230.9 99.3 259.3 87.5 289.6 87.5M234.3 240.8C230.8 238.7 227.1 236.7 223.3 235C208.8 228.3 192.8 224.4 175.8 224.1C178.8 238.5 184.4 251.9 192.1 263.9C198.2 273.2 205.5 281.6 213.9 288.8C234.2 306.3 260.7 316.9 289.6 316.9C289.6 316.9 289.6 316.9 289.6 316.9C282.3 284.6 261.9 257.2 234.3 240.8"/></svg>';
 const $ = s => document.querySelector(s);
@@ -288,7 +289,7 @@ const pages = {
       <h2>${hoan ? 'Hàng hoàn chưa lên phiếu' : 'Hàng đã ship chưa lên phiếu'}</h2>${old ? `<p class="err">Có hàng ship từ ngày ${old}, chưa chốt phiếu của ngày đó.</p>` : ''}${d.lines.length ? `<p><b>${total} món</b>, ${new Set(d.links.map(x => x.code)).size} đơn. ${hoan ? 'Cộng' : 'Trừ'} số này trên KiotViet rồi chốt phiếu.</p><div class="row noprint"><button id="p">In để kiểm tra</button><a class="btn" href="/api/slips/draft/${kind}/xlsx">Tải Excel</a></div>` : ''}${slipLines(d.lines, hoan)}
       ${d.lines.length ? `<h2>Đơn liên kết</h2>${slipLinks(d.links, hoan)}<div class="row noprint">${me.role === 'admin' ? `<button class="main" id="close">Chốt phiếu ${total} món</button>` : '<span class="mute">Quản lý mới chốt được phiếu.</span>'}</div>` : ''}
       <div class="noprint"><h2>Phiếu đã chốt</h2>${table(['Số phiếu','Loại','#Số lượng','Chốt lúc','Người chốt'], all.map(s => `<tr class="click" data-s="${s.id}"><td><a href="#xemphieu/${s.id}">${esc(s.code)}</a></td><td>${s.kind==='giao'?'Giảm hàng đã giao':'Cộng hàng hoàn'}</td><td class="n">${s.qty}</td><td>${when(s.created_at)}</td><td>${esc(s.username)}</td></tr>`), 'Chưa có phiếu nào.')}</div>`);
-    if ($('#p')) $('#p').onclick = printPage;
+    drawCodes(); if ($('#p')) $('#p').onclick = printPage;
     on('#close', async () => {
       if (!await ask(`Chốt phiếu ${total} món? ${hoan ? 'Hãy chắc là đã cộng kho trên KiotViet.' : 'Hãy chắc là đã trừ kho trên KiotViet. Hàng sẽ chuyển vào kho phụ.'} Phiếu đã chốt không sửa được.`, 'Chốt phiếu')) return;
       const s = await api(`/slips/${kind}/close`, {total}).catch(async e => { await pages.phieu(kind); throw e; });
@@ -301,7 +302,7 @@ const pages = {
     const s = await api('/slips/' + id), hoan = s.kind === 'hoan';
     view(`<h1>Phiếu ${esc(s.code)}</h1><p>${hoan ? 'Cộng hàng hoàn' : 'Giảm hàng đã giao'}. Chốt lúc ${when(s.created_at)} bởi ${esc(s.username)}.</p>
       <div class="row noprint"><button id="p">In phiếu</button><a class="btn" href="/api/slips/${s.id}/xlsx">Tải Excel</a><a class="btn" href="#phieu/${s.kind}">Quay lại</a></div>${slipLines(s.lines, hoan)}<h2>Đơn liên kết</h2>${slipLinks(s.links, hoan)}`);
-    $('#p').onclick = printPage;
+    drawCodes(); $('#p').onclick = printPage;
   },
 
   async hanghoa() {
@@ -324,7 +325,7 @@ const pages = {
     const label = p => {
       const m = modal(`<form><h2>In tem ${esc(p.sku)}</h2><label>Số tem<input name="n" type="number" min="1" max="500" value="1"></label><p class="mute">Tem khổ 50 x 30 mm. Hàng chưa có mã vạch sẽ được cấp mã nội bộ.</p><p class="err"></p><div class="row"><button class="main">In</button><button type="button" data-x>Hủy</button></div></form>`);
       m.querySelector('form').onsubmit = async e => { e.preventDefault(); try {
-        if (!window.JsBarcode) await script('/static/vendor/jsbarcode.min.js' + VER).catch(() => { throw new Error('Không tải được phần in tem. Kiểm tra mạng rồi thử lại.'); });
+        await needBarcode().catch(() => { throw new Error('Không tải được phần in tem. Kiểm tra mạng rồi thử lại.'); });
         const n = Math.min(500, Math.max(1, +e.target.n.value || 1)), r = await api(`/products/${p.id}/label`, {});
         let box = $('#print'); if (!box) { box = document.createElement('div'); box.id = 'print'; document.body.append(box); }
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -375,7 +376,20 @@ const pages = {
   },
 };
 const printPage = () => { document.body.classList.add('slip-print'); print(); document.body.classList.remove('slip-print'); };
-const slipLines = (l, hoan) => table(['Mã hàng','Tên hàng', hoan ? '#Cộng lại' : '#Số xuất', ...(hoan ? ['#Hư hỏng'] : [])], l.map(x => `<tr><td class="mono"><b>${esc(x.sku)}</b></td><td>${esc(x.name)}</td><td class="n big">${x.qty}</td>${hoan ? `<td class="n">${x.damaged}</td>` : ''}</tr>`), 'Không có hàng nào chờ lên phiếu.');
+const needBarcode = async () => { if (!window.JsBarcode) await script('/static/vendor/jsbarcode.min.js' + VER); };
+// Mã vạch trên phiếu để cầm súng quét thẳng từ màn hình vào KiotViet. Chỉ máy tính mới tải và vẽ.
+async function drawCodes() {
+  if (!desk.matches || !$('.bc:empty')) return;
+  const ok = await needBarcode().then(() => true, () => false), dpr = devicePixelRatio || 1;
+  const width = Math.max(2, Math.round(2 * dpr)) / dpr; // vạch trúng điểm ảnh, súng dễ đọc
+  document.querySelectorAll('.bc:empty').forEach(d => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    try { if (!ok) throw 0; JsBarcode(svg, d.dataset.bc, {format:'CODE128', width, height:46, fontSize:14, textMargin:1, margin:0, marginLeft:10 * width, marginRight:10 * width}); d.append(svg); }
+    catch { d.innerHTML = `<span class="mute">${ok ? 'Mã này không có mã vạch, hãy gõ tay' : 'Không tải được mã vạch, hãy tải lại trang'}</span>`; }
+  });
+}
+desk.onchange = drawCodes;
+const slipLines = (l, hoan) => table(['Mã hàng','Tên hàng', hoan ? '#Cộng lại' : '#Số xuất', ...(hoan ? ['#Hư hỏng'] : [])], l.map(x => `<tr><td class="mono"><b>${esc(x.sku)}</b><div class="bc" data-bc="${esc(x.barcode)}"></div></td><td>${esc(x.name)}</td><td class="n big">${x.qty}</td>${hoan ? `<td class="n">${x.damaged}</td>` : ''}</tr>`), 'Không có hàng nào chờ lên phiếu.');
 const listOf = (a, t) => a.length ? `<li class="err">${a.length} ${t} <span class="mono" style="font-weight:400">${esc(a.slice(0,50).join(', '))}${a.length > 50 ? '…' : ''}</span></li>` : '';
 const weekResult = r => `<p><b>File có ${r.count} đơn, khớp ${r.matched} đơn đã quét.</b></p><ul>
   <li>${r.done} đơn giao thành công, trừ ${r.done_qty} món khỏi <a href="#khophu">kho phụ</a>.</li>

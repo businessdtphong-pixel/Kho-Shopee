@@ -998,16 +998,21 @@ def cancel(oid):
 
 
 # ---------- Phiếu kiểm kho ----------
+# Mã để súng quét vào KiotViet: mã vạch của KiotViet, chưa có thì mã hàng. Mã nội bộ KHO… KiotViet không biết.
+SCAN = "COALESCE(NULLIF(p.barcode,printf('KHO%06d',p.id)),{})"
+
+
 def draft(kind):
     if kind == "giao":
-        return rows("""SELECT i.sku,COALESCE(NULLIF(MAX(p.name),''),MAX(i.name)) name,SUM(i.qty) qty,0 damaged,COUNT(DISTINCT o.id) orders
+        return rows(f"""SELECT i.sku,COALESCE(NULLIF(MAX(p.name),''),MAX(i.name)) name,SUM(i.qty) qty,0 damaged,COUNT(DISTINCT o.id) orders,
+          MAX({SCAN.format("i.sku")}) barcode
           FROM items i JOIN orders o ON o.id=i.order_id LEFT JOIN products p ON p.sku=i.sku
           WHERE o.status='da_ship' AND i.slip_id IS NULL GROUP BY i.sku ORDER BY i.sku""")
     if kind == "hoan":
         good = "SUM(CASE WHEN r.condition='tot' THEN r.qty ELSE 0 END)"
         return rows(f"""SELECT i.sku,COALESCE(NULLIF(MAX(p.name),''),MAX(i.name)) name,{good} qty,
           SUM(CASE WHEN r.condition='hong' THEN r.qty ELSE 0 END) damaged,
-          COUNT(DISTINCT i.order_id) orders
+          COUNT(DISTINCT i.order_id) orders,MAX({SCAN.format('i.sku')}) barcode
           FROM returns r JOIN items i ON i.id=r.item_id LEFT JOIN products p ON p.sku=i.sku
           WHERE r.slip_id IS NULL GROUP BY i.sku ORDER BY i.sku""")
     raise Err("Loại phiếu không hợp lệ.", 404)
@@ -1074,7 +1079,8 @@ def need_slip(sid):
     s = one("SELECT * FROM slips WHERE id=?", sid)
     if not s:
         raise Err("Không tìm thấy phiếu.", 404)
-    s["lines"] = rows("SELECT * FROM slip_lines WHERE slip_id=? ORDER BY sku", sid)
+    s["lines"] = rows(f"""SELECT l.*,{SCAN.format("l.sku")} barcode FROM slip_lines l
+      LEFT JOIN products p ON p.sku=l.sku WHERE l.slip_id=? ORDER BY l.sku""", sid)
     s["links"] = links(s["kind"], sid)
     return s
 

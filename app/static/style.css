@@ -39,8 +39,10 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--tint)}
 .camtools{position:absolute;right:8px;bottom:8px;display:flex;gap:8px}
 #cam.ok::after,#cam.bad::after{content:"";position:absolute;inset:0;pointer-events:none;animation:flash .7s ease-out forwards}
 #cam.ok::after{background:var(--go)}#cam.bad::after{background:var(--stop)}@keyframes flash{from{opacity:.75}to{opacity:0}}
+.bc:empty{display:none}.bc{margin-top:6px;overflow-wrap:normal;font-size:14px}.bc svg{display:block;margin-left:-16px}
 /* ---- Điện thoại ---- */
 @media screen and (max-width:760px){
+.bc{display:none}
 nav{display:none}header{position:sticky;top:0;z-index:5;padding-top:env(safe-area-inset-top)}
 .bar{display:flex;align-items:center;height:var(--bar);padding:0 6px;gap:6px}
 .bar a{color:#fff;text-decoration:none;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;padding:0 10px;font-size:15px}
@@ -73,4 +75,4 @@ dialog{border:0;border-radius:12px;padding:20px;width:min(720px,94vw);max-height
 #print{display:none}
 @media print{header,main,dialog{display:none!important}body{background:#fff}#print{display:block}
 .label{width:50mm;height:30mm;page-break-after:always;text-align:center;overflow:hidden;font-size:8pt;line-height:1.15;padding:1mm}.label svg{max-width:46mm;height:15mm}
-@page{margin:0}body.slip-print main{display:block!important;padding:10mm}body.slip-print #print,body.slip-print .noprint{display:none!important}}
+@page{margin:0}body.slip-print main{display:block!important;padding:10mm}body.slip-print tr{break-inside:avoid}body.slip-print #print,body.slip-print .noprint{display:none!important}}

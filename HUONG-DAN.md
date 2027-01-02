@@ -26,7 +26,7 @@
 | Pick | Nhân viên | Lấy hàng theo tờ đơn in từ Shopee |
 | Pack | Nhân viên | Vào **Pick & Pack**, quét mã đơn trên tờ in, quét từng món cho vào hộp, rồi quét lại mã đơn để kết thúc. Dán tem của đúng đơn đó |
 | Ship | Nhân viên | Quét tem trên hộp, xanh thì đưa shipper. Hãy quét **cùng một mã** với lúc đóng gói |
-| Cuối ngày | Quản lý | **Phiếu kho > Giảm hàng đã giao**: in hoặc tải Excel để kiểm tra, trừ kho trên KiotViet, rồi bấm **Chốt phiếu**. Hàng chuyển vào **Kho phụ** |
+| Cuối ngày | Quản lý | **Phiếu kho > Giảm hàng đã giao**: in hoặc tải Excel để kiểm tra, trừ kho trên KiotViet, rồi bấm **Chốt phiếu**. Xem trên máy tính thì dưới mỗi mã hàng có mã vạch để quét thẳng vào phiếu xuất hủy của KiotViet, khỏi gõ tay; phiếu đã chốt và phiếu in cũng có. Hàng chuyển vào **Kho phụ** |
 
 Phần mềm không biết trong đơn Shopee có món gì, nên **không báo được khi đóng sai hàng**. Nhân viên phải đối chiếu với tờ in. File đầu tuần chỉ phát hiện đơn lệch số món.
 
